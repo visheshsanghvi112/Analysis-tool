@@ -11,12 +11,15 @@ const fmt = (n, d = 2) => n == null ? 'N/A' : Number(n).toFixed(d);
 const fmtINR = (n) => n == null ? 'N/A' : `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 
 export default function PortfolioXRayAnalytics({
-  fundamentalsXray = {},
+  fundamentalsXray,
+  fundamentals,
   dividendStream = {},
-  benchmarkComparison = {},
+  benchmarkComparison,
+  benchmark,
   holdings = [],
   currencySymbol = '₹',
   onApplyDriftRebalance,
+  onRebalance,
 }) {
   // Target weights state for drift rebalancing
   const [targetWeights, setTargetWeights] = useState(() => {
@@ -30,9 +33,10 @@ export default function PortfolioXRayAnalytics({
 
   const [activeSection, setActiveSection] = useState('xray'); // 'xray' | 'dividends' | 'drift'
 
-  const xray = fundamentalsXray || {};
+  const xray = fundamentalsXray || fundamentals || {};
   const divs = dividendStream || {};
-  const bench = benchmarkComparison || {};
+  const bench = benchmarkComparison || benchmark || {};
+  const handleRebalance = onApplyDriftRebalance || onRebalance;
 
   // Compute Drift
   const driftList = holdings.map(h => {
@@ -322,10 +326,10 @@ export default function PortfolioXRayAnalytics({
             </div>
 
             {/* Apply button if callback provided */}
-            {onApplyDriftRebalance && (
+            {handleRebalance && (
               <div className="pt-2 flex justify-end">
                 <button
-                  onClick={() => onApplyDriftRebalance(targetWeights)}
+                  onClick={() => handleRebalance(targetWeights)}
                   className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center gap-1.5"
                 >
                   <Scale className="h-3.5 w-3.5" />

@@ -10,7 +10,7 @@ import {
   BarChart2, Flame, Eye, ArrowRight, CheckCircle2, XCircle, AlertCircle, MinusCircle,
   Copy, Check, Scale, AlertTriangle, Play, HelpCircle,
   Volume2, VolumeX, Edit3, Trash2, Maximize2, Minimize2, Bell, BellOff,
-  Star, Keyboard, X, Download
+  Star, Keyboard, X, Download, Filter, Plus, PieChart, Crosshair
 } from 'lucide-react';
 import InfoBadge from './InfoBadge';
 import Header from './Header';
@@ -36,6 +36,8 @@ const QUICK_TICKERS = [
   { symbol: 'SUNPHARMA.NS',  name: 'Sun Pharma',    market: 'IN' },
   { symbol: 'ADANIENT.NS',   name: 'Adani Ent',     market: 'IN' },
   { symbol: 'TITAN.NS',      name: 'Titan Co',      market: 'IN' },
+  { symbol: 'SILVERBEES.NS', name: 'Silver ETF',    market: 'IN' },
+  { symbol: 'GOLDBEES.NS',   name: 'Gold ETF',      market: 'IN' },
   { symbol: 'NVDA',          name: 'Nvidia Corp',   market: 'US' },
   { symbol: 'AAPL',          name: 'Apple Inc',     market: 'US' },
   { symbol: 'TSLA',          name: 'Tesla Inc',     market: 'US' },
@@ -48,29 +50,43 @@ const QUICK_TICKERS = [
 
 const TIMEFRAMES = [
   { label: '1m', interval: '1m', period: '1d' },
-  { label: '2m', interval: '2m', period: '1d' },
   { label: '3m', interval: '3m', period: '1d' },
   { label: '5m', interval: '5m', period: '1d' },
-  { label: '15m', interval: '15m', period: '1d' },
-  { label: '30m', interval: '30m', period: '1d' },
+  { label: '15m', interval: '15m', period: '5d' },
+  { label: '30m', interval: '30m', period: '5d' },
   { label: '1h', interval: '1h', period: '5d' },
+];
+
+const SUB_CHARTS = [
+  { id: 'volume', label: 'Volume (RVOL)' },
+  { id: 'rsi', label: 'RSI (14)' },
+  { id: 'cvd', label: 'CVD (Delta)' },
+  { id: 'macd', label: 'MACD (12,26,9)' },
+  { id: 'stoch', label: 'Stochastic (14,3,3)' },
+  { id: 'atr', label: 'ATR (14)' },
+];
+
+const VIEW_PRESETS = [
+  { id: 'all', label: '🎯 All Overlays' },
+  { id: 'scalp', label: '⚡ Scalper HUD' },
+  { id: 'breakout', label: '📐 Breakout & Pivots' },
+  { id: 'clean', label: '🕯️ Clean Price' },
 ];
 
 export default function IntradayTerminal() {
   const searchParams = useSearchParams();
   const urlTicker = searchParams ? searchParams.get('ticker') : null;
 
-  // Initialize ticker safely from searchParams or window.location, defaulting to RELIANCE.NS
+  // Primary symbol state
   const [ticker, setTicker] = useState(() => {
     if (urlTicker && urlTicker.trim()) return urlTicker.trim().toUpperCase();
     if (typeof window !== 'undefined') {
-      try {
-        const p = new URLSearchParams(window.location.search).get('ticker');
-        if (p && p.trim()) return p.trim().toUpperCase();
-      } catch (_) {}
+      const p = new URLSearchParams(window.location.search).get('ticker');
+      if (p && p.trim()) return p.trim().toUpperCase();
     }
     return 'RELIANCE.NS';
   });
+
   const [searchInput, setSearchInput] = useState('');
   const [candleInterval, setCandleInterval] = useState('5m');
   const [period, setPeriod] = useState('1d');
@@ -79,15 +95,15 @@ export default function IntradayTerminal() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Market Pulse state
+  // Market session clock & phase
   const [marketPulse, setMarketPulse] = useState(null);
 
-  // Auto-refresh state
+  // Auto-refresh timer state
   const [autoRefreshSecs, setAutoRefreshSecs] = useState(30);
   const [refreshCountdown, setRefreshCountdown] = useState(30);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Audio Alerts state
+  // Audio Alerts
   const [soundAlerts, setSoundAlerts] = useState(false);
 
   // Chart Overlays
@@ -95,186 +111,171 @@ export default function IntradayTerminal() {
   const [showVWAPBands, setShowVWAPBands] = useState(true);
   const [showSupertrend, setShowSupertrend] = useState(true);
   const [showEMA, setShowEMA] = useState(true);
+  const [showEMA200, setShowEMA200] = useState(false);
+  const [showBollinger, setShowBollinger] = useState(false);
   const [showORB, setShowORB] = useState(true);
   const [showCamarilla, setShowCamarilla] = useState(false);
   const [showPDH, setShowPDH] = useState(true);
   const [showCPR, setShowCPR] = useState(true);
-  const [showEMA200, setShowEMA200] = useState(false);
+  const [showBracket, setShowBracket] = useState(true);
   const [candleMode, setCandleMode] = useState('regular'); // 'regular' | 'heikin_ashi'
   const [showOverlaysMenu, setShowOverlaysMenu] = useState(false);
+  const [activePreset, setActivePreset] = useState('all');
 
-  // Pinned Watchlist & Hotkeys Modal
+  // Watchlist & Hotkeys
   const [pinnedTickers, setPinnedTickers] = useState([]);
   const [showHotkeysModal, setShowHotkeysModal] = useState(false);
   const searchInputRef = useRef(null);
 
-  // Viewport Zoom: 'all' | '60' | '30'
-  const [candleSlice, setCandleSlice] = useState('all');
+  // Chart viewport slicing
+  const [candleSlice, setCandleSlice] = useState('all'); // 'all' | '50' | '100'
 
-  // Microstructure Sidebar Active Tab: 'pivots' | 'flow' | 'options' | 'calc' | 'confluence' | 'log'
-  const [sidebarTab, setSidebarTab] = useState('pivots');
-
-  const activeOverlaysCount = useMemo(() => {
-    let count = 0;
-    if (showVWAP) count++;
-    if (showVWAPBands) count++;
-    if (showSupertrend) count++;
-    if (showEMA) count++;
-    if (showEMA200) count++;
-    if (showORB) count++;
-    if (showCamarilla) count++;
-    if (showPDH) count++;
-    if (showCPR) count++;
-    if (candleMode === 'heikin_ashi') count++;
-    return count;
-  }, [showVWAP, showVWAPBands, showSupertrend, showEMA, showEMA200, showORB, showCamarilla, showPDH, showCPR, candleMode]);
+  // Microstructure tabs
+  const [sidebarTab, setSidebarTab] = useState('pivots'); // 'pivots' | 'signals' | 'flow' | 'options' | 'calc' | 'confluence' | 'log'
 
   // Sub-chart selector
-  const [activeSubChart, setActiveSubChart] = useState('volume'); // 'volume' | 'rsi' | 'cvd' | 'macd' | 'atr'
+  const [activeSubChart, setActiveSubChart] = useState('volume');
 
-  // Hovered candle for inspection
+  // Hover inspection
   const [hoveredCandle, setHoveredCandle] = useState(null);
+  const [hoveredX, setHoveredX] = useState(null);
+  const [hoveredY, setHoveredY] = useState(null);
+  const [fullscreenChart, setFullscreenChart] = useState(false);
 
   // Position Sizing Calculator state
+  const [calcProduct, setCalcProduct] = useState('MIS'); // 'MIS' (5x leverage) | 'CNC' (1x)
   const [calcCapital, setCalcCapital] = useState(100000);
   const [calcRiskPct, setCalcRiskPct] = useState(1.0);
-  const [calcLeverage, setCalcLeverage] = useState(5); // MIS 5x
   const [calcEntry, setCalcEntry] = useState('');
   const [calcStop, setCalcStop] = useState('');
 
-  // Trader's Scratchpad & Journal state
+  // Trader's Scratchpad
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [notes, setNotes] = useState('');
   const [notesSaved, setNotesSaved] = useState(false);
   const [notesCopied, setNotesCopied] = useState(false);
   const [clearNotesConfirm, setClearNotesConfirm] = useState(false);
 
-  // Chart crosshair
-  const [hoveredX, setHoveredX] = useState(null);
-  const [hoveredY, setHoveredY] = useState(null);
-
-  // Fullscreen chart mode
-  const [fullscreenChart, setFullscreenChart] = useState(false);
-
-  // Price flash animation (green/red on tick update)
+  // Price Flash indicator
   const [priceFlash, setPriceFlash] = useState(null); // 'up' | 'down' | null
   const prevPriceRef = useRef(null);
 
-  // Price alert system
+  // Price Alert notification
   const [alertPrice, setAlertPrice] = useState('');
   const [alertTriggered, setAlertTriggered] = useState(false);
   const [alertAbove, setAlertAbove] = useState(true);
 
-  // Scanner state
+  // Scanner & Radar state
   const [scannerMarket, setScannerMarket] = useState('IN');
+  const [scannerFilter, setScannerFilter] = useState('ALL'); // 'ALL' | 'ORB' | 'RVOL' | 'GAINERS' | 'LOSERS'
   const [scannerData, setScannerData] = useState([]);
   const [scannerLoading, setScannerLoading] = useState(false);
-
-  // Copy plan state
   const [planCopied, setPlanCopied] = useState(false);
 
-  // Options PCR state
+  // Options PCR & Block deals
   const [pcrData, setPcrData] = useState(null);
   const [pcrLoading, setPcrLoading] = useState(false);
-
-  // Block / Bulk Deals state
   const [blockDeals, setBlockDeals] = useState(null);
   const [blockDealsLoading, setBlockDealsLoading] = useState(false);
 
-  // Trade Log state (persisted in localStorage)
+  // Trade Log simulator
   const [tradeLog, setTradeLog] = useState([]);
   const [tradeLogOpen, setTradeLogOpen] = useState(false);
   const [newTrade, setNewTrade] = useState({
-    ticker: '',
     direction: 'LONG',
     entry: '',
     exit: '',
     qty: '',
-    note: '',
+    notes: ''
   });
 
   const isUS = ticker && !ticker.endsWith('.NS') && !ticker.endsWith('.BO');
   const currSym = data?.currency_symbol || (isUS ? '$' : '₹');
 
-  // Track ticker synced to URL to avoid ping-pong loops
+  // Sync with URL query parameter
   const lastSyncedTickerRef = useRef(urlTicker ? urlTicker.trim().toUpperCase() : null);
 
   const changeTicker = useCallback((newSym) => {
     if (!newSym) return;
     const clean = newSym.trim().toUpperCase();
     if (clean === ticker) return;
-
-    lastSyncedTickerRef.current = clean;
     setTicker(clean);
+    setSearchInput('');
+    setHoveredCandle(null);
+    setHoveredX(null);
+    setHoveredY(null);
+    setAlertTriggered(false);
 
     if (typeof window !== 'undefined') {
-      try {
-        const currentUrl = new URL(window.location.href);
-        if (currentUrl.searchParams.get('ticker') !== clean) {
-          currentUrl.searchParams.set('ticker', clean);
-          window.history.replaceState(window.history.state, '', `${currentUrl.pathname}?${currentUrl.searchParams.toString()}`);
-        }
-      } catch (_) {}
+      const currentUrl = new URL(window.location.href);
+      currentUrl.searchParams.set('ticker', clean);
+      window.history.replaceState({}, '', currentUrl.toString());
+      lastSyncedTickerRef.current = clean;
     }
   }, [ticker]);
 
   useEffect(() => {
-    if (urlTicker && urlTicker.trim()) {
-      const clean = urlTicker.trim().toUpperCase();
-      if (clean !== ticker && clean !== lastSyncedTickerRef.current) {
-        lastSyncedTickerRef.current = clean;
-        setTicker(clean);
-      }
+    if (!urlTicker) return;
+    const clean = urlTicker.trim().toUpperCase();
+    if (clean && clean !== lastSyncedTickerRef.current && clean !== ticker) {
+      lastSyncedTickerRef.current = clean;
+      setTicker(clean);
+      setHoveredCandle(null);
+      setHoveredX(null);
+      setHoveredY(null);
+      setAlertTriggered(false);
     }
   }, [urlTicker, ticker]);
 
+  // Load Scratchpad notes from localStorage
   useEffect(() => {
-    if (typeof window !== 'undefined' && ticker) {
-      try {
-        const saved = localStorage.getItem('stockiq_intraday_notes_' + ticker);
-        setNotes(saved || '');
-      } catch (_) {}
+    if (typeof window === 'undefined') return;
+    const saved = localStorage.getItem('stockiq_intraday_notes_' + ticker);
+    if (saved) {
+      setNotes(saved);
+    } else {
+      setNotes('');
     }
   }, [ticker]);
 
+  // Load Pinned Watchlist
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window === 'undefined') return;
+    const saved = localStorage.getItem('stockiq_pinned_tickers');
+    if (saved) {
       try {
-        const saved = localStorage.getItem('stockiq_pinned_tickers');
-        if (saved) {
-          setPinnedTickers(JSON.parse(saved));
-        } else {
-          const defaults = ['RELIANCE.NS', 'HDFCBANK.NS', 'TCS.NS', 'INFY.NS', 'TATASTEEL.NS'];
-          setPinnedTickers(defaults);
-          localStorage.setItem('stockiq_pinned_tickers', JSON.stringify(defaults));
-        }
-      } catch (_) {}
+        setPinnedTickers(JSON.parse(saved));
+      } catch {
+        setPinnedTickers(['RELIANCE.NS', 'HDFCBANK.NS', 'TCS.NS', 'INFY.NS', 'SILVERBEES.NS']);
+      }
+    } else {
+      const defaults = ['RELIANCE.NS', 'HDFCBANK.NS', 'TCS.NS', 'INFY.NS', 'SILVERBEES.NS'];
+      setPinnedTickers(defaults);
+      localStorage.setItem('stockiq_pinned_tickers', JSON.stringify(defaults));
     }
   }, []);
 
   const togglePinTicker = useCallback((sym) => {
     const target = (sym || ticker).toUpperCase();
-    setPinnedTickers(prev => {
+    setPinnedTickers((prev) => {
       const exists = prev.includes(target);
       const updated = exists ? prev.filter(t => t !== target) : [...prev, target];
       if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem('stockiq_pinned_tickers', JSON.stringify(updated));
-        } catch (_) {}
+        localStorage.setItem('stockiq_pinned_tickers', JSON.stringify(updated));
       }
       return updated;
     });
   }, [ticker]);
 
+  // Notes auto-save
   const handleNotesChange = (e) => {
     const val = e.target.value;
     setNotes(val);
-    if (typeof window !== 'undefined' && ticker) {
-      try {
-        localStorage.setItem('stockiq_intraday_notes_' + ticker, val);
-        setNotesSaved(true);
-        setTimeout(() => setNotesSaved(false), 1200);
-      } catch (_) {}
+    setNotesSaved(false);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('stockiq_intraday_notes_' + ticker, val);
+      setNotesSaved(true);
+      setTimeout(() => setNotesSaved(false), 2000);
     }
   };
 
@@ -284,226 +285,277 @@ export default function IntradayTerminal() {
     const insertion = notes ? `\n[${timeStr}] ` : `[${timeStr}] `;
     const updated = notes + insertion;
     setNotes(updated);
-    if (typeof window !== 'undefined' && ticker) {
-      try {
-        localStorage.setItem('stockiq_intraday_notes_' + ticker, updated);
-      } catch (_) {}
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('stockiq_intraday_notes_' + ticker, updated);
+      setNotesSaved(true);
+      setTimeout(() => setNotesSaved(false), 2000);
     }
   };
 
   const addTemplateTag = (tag) => {
     const updated = notes ? `${notes} ${tag} ` : `${tag} `;
     setNotes(updated);
-    if (typeof window !== 'undefined' && ticker) {
-      try {
-        localStorage.setItem('stockiq_intraday_notes_' + ticker, updated);
-      } catch (_) {}
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('stockiq_intraday_notes_' + ticker, updated);
+      setNotesSaved(true);
+      setTimeout(() => setNotesSaved(false), 2000);
     }
   };
 
+  // Audio Context synthesis
   const audioCtxRef = useRef(null);
-
   const getAudioContext = useCallback(() => {
-    if (typeof window === 'undefined') return null;
-    try {
+    if (!audioCtxRef.current && typeof window !== 'undefined') {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return null;
-      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+      if (AudioCtx) {
         audioCtxRef.current = new AudioCtx();
       }
-      if (audioCtxRef.current.state === 'suspended') {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-      return audioCtxRef.current;
-    } catch (_) {
-      return null;
     }
+    if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+      audioCtxRef.current.resume().catch(() => {});
+    }
+    return audioCtxRef.current;
   }, []);
 
   useEffect(() => {
     return () => {
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
-        try {
-          audioCtxRef.current.close().catch(() => {});
-        } catch (_) {}
+        audioCtxRef.current.close().catch(() => {});
       }
     };
   }, []);
 
   const playChime = useCallback((type = 'notification') => {
-    if (!soundAlerts || typeof window === 'undefined') return;
+    if (!soundAlerts) return;
     try {
       const ctx = getAudioContext();
-      if (!ctx || ctx.state !== 'running') return;
+      if (!ctx) return;
       const now = ctx.currentTime;
-      if (type === 'warning') {
+      if (type === 'breakout') {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(800, now);
-        osc.frequency.setValueAtTime(580, now + 0.12);
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
         osc.connect(gain);
         gain.connect(ctx.destination);
+        osc.frequency.setValueAtTime(587.33, now); // D5
+        osc.frequency.setValueAtTime(880, now + 0.1); // A5
+        gain.gain.setValueAtTime(0.12, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
         osc.start(now);
         osc.stop(now + 0.35);
-      } else if (type === 'breakout') {
-        [523.25, 659.25, 783.99].forEach((freq, i) => {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq, now + i * 0.08);
-          gain.gain.setValueAtTime(0.1, now + i * 0.08);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + (i + 1) * 0.14);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now + i * 0.08);
-          osc.stop(now + (i + 1) * 0.14);
-        });
+      } else if (type === 'alert') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.frequency.setValueAtTime(987.77, now); // B5
+        osc.frequency.setValueAtTime(1318.51, now + 0.12); // E6
+        gain.gain.setValueAtTime(0.15, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+        osc.start(now);
+        osc.stop(now + 0.4);
       } else {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(659.25, now);
-        gain.gain.setValueAtTime(0.08, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
         osc.connect(gain);
         gain.connect(ctx.destination);
+        osc.frequency.setValueAtTime(659.25, now); // E5
+        gain.gain.setValueAtTime(0.08, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
         osc.start(now);
         osc.stop(now + 0.2);
       }
-    } catch (_) {}
+    } catch {
+      // Audio autoplay policy catch
+    }
   }, [soundAlerts, getAudioContext]);
 
-  // Fetch Main Intraday Data
+  // Main Data Fetcher
   const fetchData = useCallback(async (isSilent = false) => {
     if (!isSilent) setLoading(true);
-    setIsRefreshing(true);
     setError(null);
     try {
+      setIsRefreshing(true);
       const res = await fetch(`${API_BASE_URL}/api/intraday/analysis?ticker=${encodeURIComponent(ticker)}&interval=${candleInterval}&period=${period}`);
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.detail || `Server returned status ${res.status}`);
+        throw new Error(errJson.detail || `Failed to fetch intraday data (${res.status})`);
       }
       const json = await res.json();
       setData(json);
 
-      if (json.current_price) {
+      // Populate default entry/stop for calculator if empty
+      if (!calcEntry && json.current_price) {
         setCalcEntry(json.current_price.toString());
         const defaultStop = json.supertrend && json.supertrend !== json.current_price
-          ? json.supertrend
-          : Math.round(json.current_price * 0.99 * 100) / 100;
-        setCalcStop(defaultStop.toString());
+          ? json.supertrend.toString()
+          : (json.current_price * 0.99).toFixed(2);
+        setCalcStop(defaultStop);
+      }
+
+      // Check alert trigger
+      if (alertPrice && !alertTriggered && json.current_price) {
+        const ap = parseFloat(alertPrice);
+        if (alertAbove && json.current_price >= ap) {
+          setAlertTriggered(true);
+          playChime('alert');
+        } else if (!alertAbove && json.current_price <= ap) {
+          setAlertTriggered(true);
+          playChime('alert');
+        }
       }
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Error loading intraday stream');
     } finally {
       setLoading(false);
       setIsRefreshing(false);
-      setRefreshCountdown(autoRefreshSecs);
     }
-  }, [ticker, candleInterval, period, autoRefreshSecs]);
+  }, [ticker, candleInterval, period, calcEntry, alertPrice, alertTriggered, alertAbove, playChime]);
 
-  // Export Intraday Candles & Technical Indicators to CSV
+  // Export CSV
   const handleExportIntradayCSV = useCallback(() => {
     if (!data?.candles?.length) return;
     const cleanTicker = (ticker || 'INTRADAY').replace(/[^a-zA-Z0-9_-]/g, '_');
     const headers = [
-      'Timestamp', 'Open', 'High', 'Low', 'Close', 'Volume',
-      'VWAP', 'VWAP_Upper_1', 'VWAP_Lower_1', 'Supertrend',
-      'Supertrend_Signal', 'EMA9', 'EMA21', 'EMA50', 'EMA200',
-      'RSI', 'MACD', 'MACD_Signal', 'ATR'
+      'Time', 'Timestamp', 'Open', 'High', 'Low', 'Close', 'Volume',
+      'VWAP', 'UpperBand2', 'LowerBand2', 'Supertrend', 'SupertrendDir',
+      'EMA9', 'EMA21', 'EMA200', 'RSI', 'MACD', 'MACD_Signal', 'Stoch_K', 'Stoch_D', 'ATR'
     ];
     const rows = data.candles.map(c => [
-      `"${c.timestamp || ''}"`,
-      c.open ?? '', c.high ?? '', c.low ?? '', c.close ?? '', c.volume ?? '',
-      c.vwap ?? '', c.upper_1 ?? '', c.lower_1 ?? '',
-      c.supertrend ?? '', c.supertrend_dir === 1 ? 'BULLISH' : 'BEARISH',
-      c.ema9 ?? '', c.ema21 ?? '', c.ema50 ?? '', c.ema200 ?? '',
-      c.rsi ?? '', c.macd ?? '', c.macd_signal ?? '', c.atr ?? ''
+      c.time || '', c.timestamp || '', c.open || '', c.high || '', c.low || '', c.close || '', c.volume || '',
+      c.vwap || '', c.upper_band_2 || '', c.lower_band_2 || '', c.supertrend || '', c.supertrend_dir || '',
+      c.ema9 || '', c.ema21 || '', c.ema200 || '', c.rsi || '', c.macd || '', c.macd_signal || '',
+      c.stoch_k || '', c.stoch_d || '', c.atr || ''
     ]);
     const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `${cleanTicker}_Intraday_${candleInterval}_${period}.csv`);
+    link.setAttribute('download', `${cleanTicker}_intraday_${candleInterval}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-  }, [data, ticker, candleInterval, period]);
+  }, [data, ticker, candleInterval]);
 
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+  // View Preset Handler
+  const applyViewPreset = (presetId) => {
+    setActivePreset(presetId);
+    if (presetId === 'all') {
+      setShowVWAP(true);
+      setShowVWAPBands(true);
+      setShowSupertrend(true);
+      setShowEMA(true);
+      setShowEMA200(true);
+      setShowCPR(true);
+      setShowCamarilla(true);
+      setShowORB(true);
+      setShowPDH(true);
+      setShowBollinger(true);
+      setShowBracket(true);
+    } else if (presetId === 'scalp') {
+      setShowVWAP(true);
+      setShowVWAPBands(true);
+      setShowSupertrend(true);
+      setShowEMA(true);
+      setShowEMA200(false);
+      setShowCPR(false);
+      setShowCamarilla(false);
+      setShowORB(false);
+      setShowPDH(false);
+      setShowBollinger(false);
+      setShowBracket(true);
+    } else if (presetId === 'breakout') {
+      setShowVWAP(true);
+      setShowVWAPBands(false);
+      setShowSupertrend(false);
+      setShowEMA(false);
+      setShowEMA200(true);
+      setShowCPR(true);
+      setShowCamarilla(true);
+      setShowORB(true);
+      setShowPDH(true);
+      setShowBollinger(false);
+      setShowBracket(true);
+    } else if (presetId === 'clean') {
+      setShowVWAP(false);
+      setShowVWAPBands(false);
+      setShowSupertrend(false);
+      setShowEMA(false);
+      setShowEMA200(false);
+      setShowCPR(false);
+      setShowCamarilla(false);
+      setShowORB(false);
+      setShowPDH(false);
+      setShowBollinger(false);
+      setShowBracket(false);
+    }
+  };
 
-  // Pro Trading Hotkeys global keyboard listener
+  const handleCopyPlan = useCallback(() => {
+    if (!data?.battle_plan?.formatted_card) return;
+    navigator.clipboard.writeText(data.battle_plan.formatted_card);
+    setPlanCopied(true);
+    setTimeout(() => setPlanCopied(false), 2000);
+  }, [data]);
+
+  // Keyboard hotkeys
   useEffect(() => {
     const handleKeyDown = (e) => {
       const tag = document.activeElement?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-        if (e.key === 'Escape') {
-          document.activeElement?.blur();
-        }
-        return;
-      }
+      if (tag === 'input' || tag === 'textarea') return;
 
-      if (e.key === '/') {
+      if (e.key === '?' || (e.key === '/' && e.shiftKey)) {
+        e.preventDefault();
+        setShowHotkeysModal(prev => !prev);
+      } else if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         searchInputRef.current?.focus();
-      } else if (e.key === '1') {
-        setCandleInterval('1m'); setPeriod('1d');
-      } else if (e.key === '2') {
-        setCandleInterval('2m'); setPeriod('1d');
-      } else if (e.key === '3') {
-        setCandleInterval('3m'); setPeriod('1d');
-      } else if (e.key === '5') {
-        setCandleInterval('5m'); setPeriod('1d');
-      } else if (e.key === '4') {
-        setCandleInterval('15m'); setPeriod('1d');
-      } else if (e.key === '6') {
-        setCandleInterval('30m'); setPeriod('1d');
-      } else if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey) {
-        setCandleInterval('1h'); setPeriod('5d');
-      } else if (e.key.toLowerCase() === 'v') {
-        setShowVWAP(prev => !prev);
-      } else if (e.key.toLowerCase() === 's') {
-        setShowSupertrend(prev => !prev);
-      } else if (e.key.toLowerCase() === 'c') {
-        setShowCPR(prev => !prev);
-      } else if (e.key.toLowerCase() === 'k') {
-        setCandleMode(prev => prev === 'regular' ? 'heikin_ashi' : 'regular');
-      } else if (e.key.toLowerCase() === 'r') {
-        fetchData();
-      } else if (e.key.toLowerCase() === 'f') {
-        setFullscreenChart(prev => !prev);
-      } else if (e.key === '?') {
-        setShowHotkeysModal(prev => !prev);
       } else if (e.key === 'Escape') {
         setShowHotkeysModal(false);
         setShowOverlaysMenu(false);
+        setTradeLogOpen(false);
+      } else if (e.key === 'j' || e.key === 'J') {
+        setScratchpadOpen(prev => !prev);
+      } else if (e.key === 'c' || e.key === 'C') {
+        handleCopyPlan();
+      } else if (e.key === 'p' || e.key === 'P') {
+        setShowBracket(prev => !prev);
+      } else if (e.key === 'b' || e.key === 'B') {
+        setSidebarTab('calc');
+      } else if (e.key === 't' || e.key === 'T') {
+        const order = ['1m', '3m', '5m', '15m', '30m', '1h'];
+        const nextIdx = (order.indexOf(candleInterval) + 1) % order.length;
+        const nextTf = TIMEFRAMES.find(t => t.interval === order[nextIdx]);
+        if (nextTf) {
+          setCandleInterval(nextTf.interval);
+          setPeriod(nextTf.period);
+        }
+      } else if (e.key === '1') setActiveSubChart('volume');
+      else if (e.key === '2') setActiveSubChart('rsi');
+      else if (e.key === '3') setActiveSubChart('cvd');
+      else if (e.key === '4') setActiveSubChart('macd');
+      else if (e.key === '5') setActiveSubChart('stoch');
+      else if (e.key === '6') setActiveSubChart('atr');
+      else if (e.key === ' ') {
+        e.preventDefault();
+        setAutoRefreshSecs(prev => prev === 0 ? 30 : 0);
       }
     };
-
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [fetchData]);
+  }, [candleInterval]);
 
-  // Audio Alert trigger on trap or breakout detection
+  // Audio Alert trigger on trap or breakout
   useEffect(() => {
-    if (data && soundAlerts) {
-      if (data.trap_alert?.detected) {
-        playChime('warning');
-      } else if (data.orb?.status && data.orb.status !== 'INSIDE_RANGE') {
-        playChime('breakout');
-      }
+    if (!data) return;
+    const trap = data.trap_detection || data.trap_alert;
+    if (trap && trap.status !== 'NONE') {
+      playChime('alert');
     }
-  }, [data, soundAlerts, playChime]);
+  }, [data, playChime]);
 
-  // Price flash animation on tick update
+  // Price Flash tracking
   useEffect(() => {
     if (!data?.current_price) return;
     const prev = prevPriceRef.current;
@@ -515,23 +567,17 @@ export default function IntradayTerminal() {
     prevPriceRef.current = data.current_price;
   }, [data?.current_price]);
 
-  // Price alert trigger check
+  // Initial Fetch & Parameter Effect
   useEffect(() => {
-    if (!data?.current_price || !alertPrice) return;
-    const ap = parseFloat(alertPrice);
-    if (!ap) return;
-    const triggered = alertAbove
-      ? data.current_price >= ap
-      : data.current_price <= ap;
-    setAlertTriggered(triggered);
-    if (triggered && soundAlerts) playChime('breakout');
-  }, [data?.current_price, alertPrice, alertAbove, soundAlerts, playChime]);
+    fetchData();
+  }, [fetchData]);
 
-  // Auto-refresh countdown timer
+  // Auto-refresh countdown
   useEffect(() => {
-    if (autoRefreshSecs <= 0) return;
+    if (autoRefreshSecs === 0) return;
+    setRefreshCountdown(autoRefreshSecs);
     const timer = setInterval(() => {
-      setRefreshCountdown(prev => {
+      setRefreshCountdown((prev) => {
         if (prev <= 1) {
           fetchData(true);
           return autoRefreshSecs;
@@ -542,7 +588,7 @@ export default function IntradayTerminal() {
     return () => clearInterval(timer);
   }, [autoRefreshSecs, fetchData]);
 
-  // Fetch Market Pulse
+  // Market pulse background fetch
   const fetchPulse = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/intraday/market-pulse?market=${scannerMarket}`);
@@ -550,7 +596,9 @@ export default function IntradayTerminal() {
         const json = await res.json();
         setMarketPulse(json);
       }
-    } catch (_) {}
+    } catch {
+      // Background non-fatal
+    }
   }, [scannerMarket]);
 
   useEffect(() => {
@@ -559,17 +607,18 @@ export default function IntradayTerminal() {
     return () => clearInterval(intervalId);
   }, [fetchPulse]);
 
-  // Fetch Scanner Data
+  // Scanner background fetch
   const fetchScanner = useCallback(async () => {
     setScannerLoading(true);
     try {
       const res = await fetch(`${API_BASE_URL}/api/intraday/scanner?market=${scannerMarket}`);
       if (res.ok) {
         const json = await res.json();
-        setScannerData(json.results || []);
+        setScannerData(json.opportunities || []);
       }
-    } catch (_) {}
-    finally {
+    } catch {
+      // Non-fatal
+    } finally {
       setScannerLoading(false);
     }
   }, [scannerMarket]);
@@ -578,21 +627,21 @@ export default function IntradayTerminal() {
     fetchScanner();
   }, [fetchScanner]);
 
-  // Fetch Options PCR
+  // Options PCR fetch
   const fetchPCR = useCallback(async () => {
-    if (!ticker) return;
     setPcrLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/intraday/options-pcr?ticker=${encodeURIComponent(ticker)}&market=${scannerMarket === 'IN' ? 'IN' : 'US'}`);
+      const res = await fetch(`${API_BASE_URL}/api/intraday/options-pcr?ticker=${encodeURIComponent(ticker)}`);
       if (res.ok) {
         const json = await res.json();
         setPcrData(json);
-      } else {
-        setPcrData(null);
       }
-    } catch (_) { setPcrData(null); }
-    finally { setPcrLoading(false); }
-  }, [ticker, scannerMarket]);
+    } catch {
+      // Non-fatal
+    } finally {
+      setPcrLoading(false);
+    }
+  }, [ticker]);
 
   useEffect(() => {
     fetchPCR();
@@ -600,9 +649,8 @@ export default function IntradayTerminal() {
     return () => clearInterval(id);
   }, [fetchPCR]);
 
-  // Fetch NSE Block / Bulk Deals
+  // Block Deals fetch
   const fetchBlockDeals = useCallback(async () => {
-    if (scannerMarket !== 'IN') { setBlockDeals(null); return; }
     setBlockDealsLoading(true);
     try {
       const res = await fetch(`${API_BASE_URL}/api/intraday/block-deals`);
@@ -610,9 +658,12 @@ export default function IntradayTerminal() {
         const json = await res.json();
         setBlockDeals(json);
       }
-    } catch (_) {}
-    finally { setBlockDealsLoading(false); }
-  }, [scannerMarket]);
+    } catch {
+      // Non-fatal
+    } finally {
+      setBlockDealsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     fetchBlockDeals();
@@ -620,13 +671,14 @@ export default function IntradayTerminal() {
     return () => clearInterval(id);
   }, [fetchBlockDeals]);
 
-  // Load Trade Log from localStorage
+  // Trade Log localStorage
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window === 'undefined') return;
+    const saved = localStorage.getItem('stockiq_trade_log');
+    if (saved) {
       try {
-        const saved = localStorage.getItem('stockiq_trade_log');
-        if (saved) setTradeLog(JSON.parse(saved));
-      } catch (_) {}
+        setTradeLog(JSON.parse(saved));
+      } catch {}
     }
   }, []);
 
@@ -634,7 +686,7 @@ export default function IntradayTerminal() {
     const entry = parseFloat(newTrade.entry) || 0;
     const exit = parseFloat(newTrade.exit) || 0;
     const qty = parseInt(newTrade.qty) || 0;
-    if (!newTrade.ticker || entry <= 0 || qty <= 0) return;
+    if (!entry || !qty) return;
 
     const pnlPerShare = newTrade.direction === 'LONG' ? (exit - entry) : (entry - exit);
     const grossPnl = exit > 0 ? Math.round(pnlPerShare * qty * 100) / 100 : null;
@@ -642,70 +694,75 @@ export default function IntradayTerminal() {
 
     const trade = {
       id: Date.now(),
-      ticker: newTrade.ticker.toUpperCase(),
+      ticker: ticker.split('.')[0],
       direction: newTrade.direction,
       entry,
       exit: exit || null,
       qty,
-      note: newTrade.note,
       grossPnl,
       status,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      date: new Date().toLocaleDateString(),
+      notes: newTrade.notes,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      date: new Date().toLocaleDateString()
     };
+
     const updated = [trade, ...tradeLog].slice(0, 50);
     setTradeLog(updated);
-    try { localStorage.setItem('stockiq_trade_log', JSON.stringify(updated)); } catch (_) {}
-    setNewTrade({ ticker: ticker.split('.')[0], direction: 'LONG', entry: '', exit: '', qty: '', note: '' });
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('stockiq_trade_log', JSON.stringify(updated));
+    }
+    setNewTrade({ direction: 'LONG', entry: '', exit: '', qty: '', notes: '' });
   };
 
   const removeTrade = (id) => {
     const updated = tradeLog.filter(t => t.id !== id);
     setTradeLog(updated);
-    try { localStorage.setItem('stockiq_trade_log', JSON.stringify(updated)); } catch (_) {}
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('stockiq_trade_log', JSON.stringify(updated));
+    }
   };
 
   const exportTradeLogCSV = () => {
     if (!tradeLog.length) return;
-    const headers = ['Date', 'Time', 'Ticker', 'Direction', 'Entry', 'Exit', 'Qty', 'Gross_PnL', 'Status', 'Note'];
+    const headers = ['Date', 'Time', 'Ticker', 'Direction', 'Entry', 'Exit', 'Qty', 'Gross_PnL', 'Status', 'Notes'];
     const rows = tradeLog.map(t => [
-      `"${t.date || ''}"`,
-      `"${t.time || ''}"`,
-      `"${t.ticker || ''}"`,
-      `"${t.direction || ''}"`,
+      t.date || '',
+      t.timestamp || '',
+      t.ticker || '',
+      t.direction || '',
       t.entry || '',
       t.exit || '',
       t.qty || '',
-      t.grossPnl !== null ? t.grossPnl : '',
-      `"${t.status || ''}"`,
-      `"${(t.note || '').replace(/"/g, '""')}"`
+      t.grossPnl || '',
+      t.status || '',
+      `"${(t.notes || '').replace(/"/g, '""')}"`
     ]);
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
     link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `trade_log_${new Date().toISOString().split('T')[0]}.csv`);
+    link.setAttribute('download', `trade_journal_${new Date().toISOString().slice(0,10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
   const exportBlockDealsCSV = () => {
-    if (!blockDeals) return;
     const deals = [
-      ...(blockDeals.block_deals || []).map(d => ({ ...d, type: 'BLOCK' })),
-      ...(blockDeals.bulk_deals || []).map(d => ({ ...d, type: 'BULK' }))
+      ...(blockDeals?.large_deals || []),
+      ...(blockDeals?.block_deals || []),
+      ...(blockDeals?.bulk_deals || [])
     ];
     if (!deals.length) return;
 
     const headers = ['Symbol', 'Deal_Type', 'Trade_Type', 'Client', 'Quantity', 'Price'];
     const rows = deals.map(d => [
-      `"${d.symbol || ''}"`,
-      `"${d.type || ''}"`,
-      `"${d.trade_type === 'B' || d.trade_type === 'BUY' ? 'BUY' : 'SELL'}"`,
-      `"${(d.client || 'Undisclosed').replace(/"/g, '""')}"`,
-      d.quantity ?? '',
-      d.price ?? d.avg_price ?? ''
+      d.symbol || d.ticker || '',
+      d.deal_type || '',
+      d.trade_type || '',
+      `"${(d.client_name || '').replace(/"/g, '""')}"`,
+      d.quantity || '',
+      d.price || ''
     ]);
 
     const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
@@ -713,22 +770,22 @@ export default function IntradayTerminal() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `nse_block_bulk_deals_${new Date().toISOString().split('T')[0]}.csv`);
+    link.setAttribute('download', `nse_block_deals_${new Date().toISOString().slice(0,10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
 
-  // Position Sizing & Friction Breakeven Calculations
+  // Comprehensive Sizing & Indian Regulatory Brokerage / STT / GST Math
   const sizingResults = useMemo(() => {
     const entry = parseFloat(calcEntry) || 0;
     const stop = parseFloat(calcStop) || 0;
     const capital = parseFloat(calcCapital) || 0;
     const riskPct = parseFloat(calcRiskPct) || 1.0;
-    const leverage = parseFloat(calcLeverage) || 1;
+    const leverage = calcProduct === 'MIS' ? 5 : 1;
 
-    if (entry <= 0 || stop <= 0 || capital <= 0 || entry === stop) {
+    if (!entry || !stop || entry <= 0 || stop <= 0 || capital <= 0 || entry === stop) {
       return null;
     }
 
@@ -745,7 +802,7 @@ export default function IntradayTerminal() {
     const marginRequired = effectiveExposure / leverage;
     const actualRiskAmount = exactShares * riskPerShare;
 
-    // R:R Targets
+    // Multi-tier Targets
     const t1Dist = riskPerShare * 1.5;
     const t2Dist = riskPerShare * 2.5;
     const t3Dist = riskPerShare * 3.5;
@@ -754,27 +811,32 @@ export default function IntradayTerminal() {
     const target2 = isLong ? entry + t2Dist : entry - t2Dist;
     const target3 = isLong ? entry + t3Dist : entry - t3Dist;
 
-    let totalCharges = 0;
-    let brokerage = 0;
-    let stt = 0;
-    let nseTxn = 0;
-    let gst = 0;
-
+    // Indian Regulatory Frictions (Zerodha/Groww Standard)
     const buyTurnover = entry * exactShares;
     const sellTurnover = target1 * exactShares;
     const totalTurnover = buyTurnover + sellTurnover;
 
-    if (!isUS) {
-      brokerage = Math.min(20.0, 0.0005 * buyTurnover) + Math.min(20.0, 0.0005 * sellTurnover);
-      stt = 0.00025 * sellTurnover;
-      nseTxn = 0.0000297 * totalTurnover;
-      const sebi = 0.000001 * totalTurnover;
-      const stampDuty = 0.00003 * buyTurnover;
-      gst = 0.18 * (brokerage + nseTxn + sebi);
-      totalCharges = Math.round((brokerage + stt + nseTxn + sebi + stampDuty + gst) * 100) / 100;
-    } else {
-      totalCharges = Math.round((0.0000278 * sellTurnover + 0.000166 * exactShares) * 100) / 100;
-    }
+    // Brokerage: ₹20 per executed order or 0.03%, whichever is lower (for MIS); ₹0 for CNC delivery
+    const brokerageBuy = calcProduct === 'MIS' ? Math.min(20.0, buyTurnover * 0.0003) : 0;
+    const brokerageSell = calcProduct === 'MIS' ? Math.min(20.0, sellTurnover * 0.0003) : 0;
+    const brokerageTotal = brokerageBuy + brokerageSell;
+
+    // STT/CTT: 0.025% on sell side for equity intraday; 0.1% on buy & sell for CNC
+    const stt = calcProduct === 'MIS' ? 0.00025 * sellTurnover : 0.001 * totalTurnover;
+
+    // Exchange txn charges (NSE: 0.00297%)
+    const exchangeTxn = 0.0000297 * totalTurnover;
+
+    // SEBI Turnover charges (₹10 / crore = 0.0001%)
+    const sebi = 0.000001 * totalTurnover;
+
+    // Stamp duty (0.003% on buy side for equity delivery, 0.002% on MIS buy)
+    const stampDuty = (calcProduct === 'MIS' ? 0.00002 : 0.00003) * buyTurnover;
+
+    // GST: 18% on (Brokerage + Exchange Txn + SEBI)
+    const gst = 0.18 * (brokerageTotal + exchangeTxn + sebi);
+
+    const totalCharges = brokerageTotal + stt + exchangeTxn + sebi + stampDuty + gst;
 
     const breakevenMovePts = Math.round((totalCharges / exactShares) * 100) / 100;
     const breakevenMovePct = Math.round(((breakevenMovePts / entry) * 100) * 1000) / 1000;
@@ -783,58 +845,56 @@ export default function IntradayTerminal() {
     const grossT2 = Math.round(exactShares * t2Dist);
     const grossT3 = Math.round(exactShares * t3Dist);
 
+    const netT1 = Math.round(grossT1 - totalCharges);
+    const netT2 = Math.round(grossT2 - totalCharges);
+    const netT3 = Math.round(grossT3 - totalCharges);
+    const netLossAtStop = Math.round(-(actualRiskAmount + totalCharges));
+
     return {
       isLong,
-      exactShares,
-      marginRequired: Math.round(marginRequired),
+      riskPerShare: riskPerShare.toFixed(2),
+      shares: exactShares,
       effectiveExposure: Math.round(effectiveExposure),
+      marginRequired: Math.round(marginRequired),
       actualRiskAmount: Math.round(actualRiskAmount),
-      totalCharges,
+      target1: target1.toFixed(2),
+      target2: target2.toFixed(2),
+      target3: target3.toFixed(2),
+      grossT1, grossT2, grossT3,
+      netT1, netT2, netT3,
+      netLossAtStop,
+      brokerageTotal: Math.round(brokerageTotal * 100) / 100,
+      stt: Math.round(stt * 100) / 100,
+      exchangeTxn: Math.round(exchangeTxn * 100) / 100,
+      sebi: Math.round(sebi * 100) / 100,
+      stampDuty: Math.round(stampDuty * 100) / 100,
+      gst: Math.round(gst * 100) / 100,
+      totalCharges: Math.round(totalCharges * 100) / 100,
       breakevenMovePts,
       breakevenMovePct,
-      riskRewardTargets: [
-        { label: 'Target 1 (1.5R)', price: Math.round(target1 * 100) / 100, gross: grossT1, net: Math.round(grossT1 - totalCharges) },
-        { label: 'Target 2 (2.5R)', price: Math.round(target2 * 100) / 100, gross: grossT2, net: Math.round(grossT2 - totalCharges) },
-        { label: 'Target 3 (3.5R)', price: Math.round(target3 * 100) / 100, gross: grossT3, net: Math.round(grossT3 - totalCharges) },
-      ]
     };
-  }, [calcEntry, calcStop, calcCapital, calcRiskPct, calcLeverage, isUS]);
+  }, [calcEntry, calcStop, calcCapital, calcRiskPct, calcProduct]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    if (searchInput.trim()) {
-      let sym = searchInput.trim().toUpperCase();
-      if (!sym.includes('.') && scannerMarket === 'IN') {
-        sym = `${sym}.NS`;
-      }
-      changeTicker(sym);
-      setSearchInput('');
-    }
+    if (!searchInput.trim()) return;
+    changeTicker(searchInput.trim().toUpperCase());
   };
 
-  const handleCopyPlan = () => {
-    if (data?.battle_plan?.formatted_card) {
-      navigator.clipboard.writeText(data.battle_plan.formatted_card);
-      setPlanCopied(true);
-      setTimeout(() => setPlanCopied(false), 2500);
-    }
-  };
-
-  // SVG Candlestick Chart calculations
+  // Sliced candles for chart
   const rawCandles = data?.candles || [];
   const slicedCandles = useMemo(() => {
-    if (!rawCandles.length) return [];
-    if (candleSlice === '30') return rawCandles.slice(-30);
-    if (candleSlice === '60') return rawCandles.slice(-60);
+    if (candleSlice === '50') return rawCandles.slice(-50);
+    if (candleSlice === '100') return rawCandles.slice(-100);
     return rawCandles;
   }, [rawCandles, candleSlice]);
 
+  // Compute Heikin-Ashi if enabled
   const candles = useMemo(() => {
-    if (!slicedCandles.length) return [];
-    if (candleMode !== 'heikin_ashi') return slicedCandles;
+    if (candleMode !== 'heikin_ashi' || !slicedCandles.length) return slicedCandles;
+    let prevHaOpen = slicedCandles[0].open;
+    let prevHaClose = slicedCandles[0].close;
 
-    let prevHaOpen = null;
-    let prevHaClose = null;
     return slicedCandles.map((c, idx) => {
       const haClose = (c.open + c.high + c.low + c.close) / 4;
       const haOpen = idx === 0 ? (c.open + c.close) / 2 : (prevHaOpen + prevHaClose) / 2;
@@ -842,25 +902,21 @@ export default function IntradayTerminal() {
       const haLow = Math.min(c.low, haOpen, haClose);
       prevHaOpen = haOpen;
       prevHaClose = haClose;
-
       return {
         ...c,
-        open: Number(haOpen.toFixed(2)),
-        high: Number(haHigh.toFixed(2)),
-        low: Number(haLow.toFixed(2)),
-        close: Number(haClose.toFixed(2)),
-        isHeikinAshi: true,
-        realOpen: c.open,
-        realHigh: c.high,
-        realLow: c.low,
-        realClose: c.close,
+        open: haOpen,
+        high: haHigh,
+        low: haLow,
+        close: haClose,
+        isHeikinAshi: true
       };
     });
   }, [slicedCandles, candleMode]);
 
+  // Geometry calculations for Candlestick SVG canvas
   const chartHeight = 360;
   const chartWidth = 720;
-  const padding = { top: 20, right: 65, bottom: 40, left: 10 };
+  const padding = { top: 22, right: 68, bottom: 36, left: 10 };
 
   const { priceMin, priceMax, xScale, yScale, candleWidth } = useMemo(() => {
     if (!candles.length) {
@@ -883,6 +939,10 @@ export default function IntradayTerminal() {
       if (showEMA200 && c.ema200 > 0) {
         if (c.ema200 < min) min = c.ema200;
         if (c.ema200 > max) max = c.ema200;
+      }
+      if (showBollinger) {
+        if (c.bb_lower > 0 && c.bb_lower < min) min = c.bb_lower;
+        if (c.bb_upper > 0 && c.bb_upper > max) max = c.bb_upper;
       }
     });
 
@@ -909,6 +969,28 @@ export default function IntradayTerminal() {
       if (l4 > 0 && l4 < min) min = l4;
     }
 
+    if (showCPR && data?.pivots?.cpr) {
+      const { tc, bc, pivot } = data.pivots.cpr;
+      if (tc > 0 && tc > max) max = tc;
+      if (bc > 0 && bc < min) min = bc;
+      if (pivot > 0 && pivot > max) max = pivot;
+      if (pivot > 0 && pivot < min) min = pivot;
+    }
+
+    if (showBracket && data?.battle_plan?.entry_price) {
+      const bp = data.battle_plan;
+      if (bp.target_2 && bp.target_2 > max) max = bp.target_2;
+      if (bp.stop_loss && bp.stop_loss < min) min = bp.stop_loss;
+    }
+
+    if (alertPrice) {
+      const ap = parseFloat(alertPrice);
+      if (!isNaN(ap) && ap > 0) {
+        if (ap > max) max = ap;
+        if (ap < min) min = ap;
+      }
+    }
+
     if (!isFinite(min) || !isFinite(max) || min <= 0) {
       min = candles[0]?.open || 100;
       max = min * 1.05;
@@ -926,11 +1008,11 @@ export default function IntradayTerminal() {
     const cw = Math.max(2, Math.min(22, (innerW / candles.length) * 0.7));
 
     return { priceMin: min, priceMax: max, xScale: xs, yScale: ys, candleWidth: cw };
-  }, [candles, showVWAPBands, showSupertrend, showPDH, showORB, showCamarilla, showEMA200, data]);
+  }, [candles, showVWAPBands, showSupertrend, showPDH, showORB, showCamarilla, showCPR, showBollinger, showBracket, showEMA200, data, alertPrice]);
 
-  // Touch and Mouse crosshair handlers
+  // Touch and Mouse handlers for chart inspection
   const handleChartTouch = useCallback((e) => {
-    if (!e.touches || !e.touches[0] || !candles.length) return;
+    if (!candles.length) return;
     const touch = e.touches[0];
     const rect = e.currentTarget.getBoundingClientRect();
     const currentX = ((touch.clientX - rect.left) / rect.width) * chartWidth;
@@ -944,10 +1026,10 @@ export default function IntradayTerminal() {
     if (candleIdx >= 0 && candleIdx < candles.length) {
       setHoveredCandle(candles[candleIdx]);
     }
-  }, [candles, chartWidth, chartHeight, padding]);
+  }, [candles]);
 
   const handleSubChartTouch = useCallback((e) => {
-    if (!e.touches || !e.touches[0] || !candles.length) return;
+    if (!candles.length) return;
     const touch = e.touches[0];
     const rect = e.currentTarget.getBoundingClientRect();
     const currentX = ((touch.clientX - rect.left) / rect.width) * chartWidth;
@@ -959,13 +1041,31 @@ export default function IntradayTerminal() {
     if (candleIdx >= 0 && candleIdx < candles.length) {
       setHoveredCandle(candles[candleIdx]);
     }
-  }, [candles, chartWidth, padding]);
+  }, [candles]);
 
   const handleChartTouchEnd = useCallback(() => {
     setHoveredCandle(null);
     setHoveredX(null);
     setHoveredY(null);
   }, []);
+
+  // Filtered radar scanner items
+  const filteredScannerData = useMemo(() => {
+    if (!scannerData.length) return [];
+    if (scannerFilter === 'ORB') {
+      return scannerData.filter(i => i.orb_status === 'BREAKOUT' || i.orb_status === 'BREAKDOWN');
+    }
+    if (scannerFilter === 'RVOL') {
+      return scannerData.filter(i => (i.rvol || 0) >= 1.5);
+    }
+    if (scannerFilter === 'GAINERS') {
+      return scannerData.filter(i => (i.change_pct || 0) > 0);
+    }
+    if (scannerFilter === 'LOSERS') {
+      return scannerData.filter(i => (i.change_pct || 0) < 0);
+    }
+    return scannerData;
+  }, [scannerData, scannerFilter]);
 
   return (
     <div className="min-h-screen bg-[#06080d] text-slate-100 font-sans flex flex-col justify-between selection:bg-cyan-500/20 selection:text-cyan-200">
@@ -1018,325 +1118,222 @@ export default function IntradayTerminal() {
                 <div className="flex items-center gap-2 overflow-x-auto w-full md:w-auto pb-1 md:pb-0 scrollbar-none shrink-0">
                   {marketPulse.indices?.map((idx) => {
                     const isVix = Boolean(idx?.name && String(idx.name).toUpperCase().includes('VIX'));
+                    const isBull = isVix ? idx.change_pct <= 0 : idx.change_pct >= 0;
                     return (
                       <div
                         key={idx.symbol || idx.name}
-                        className={`px-2.5 py-1.5 rounded-xl text-xs font-mono shrink-0 flex items-center gap-2 border ${
-                          isVix
-                            ? 'bg-purple-950/30 border-purple-500/30 text-purple-300'
-                            : 'bg-[#070a10] border-white/[0.06] text-white'
-                        }`}
+                        className="px-3 py-1.5 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-center gap-2 text-xs font-mono shrink-0 shadow-sm"
                       >
-                        <span className="text-slate-400 font-sans font-medium text-[11px]">{idx.name || idx.symbol || 'Index'}:</span>
-                        <span className="font-bold tabular-nums">{idx.price?.toLocaleString()}</span>
-                        <span className={`text-[11px] font-bold tabular-nums ${(idx.change_pct || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {(idx.change_pct || 0) >= 0 ? '+' : ''}{idx.change_pct}%
+                        <span className="text-slate-400 font-sans font-bold">{idx.name}</span>
+                        <span className="text-white font-bold tabular-nums">{idx.price?.toLocaleString()}</span>
+                        <span className={`flex items-center text-[10px] font-bold tabular-nums ${isBull ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {idx.change_pct >= 0 ? '+' : ''}{idx.change_pct}%
                         </span>
-                        {isVix && marketPulse.vix?.regime && (
-                          <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded uppercase border ${
-                            marketPulse.vix.regime === 'LOW' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' :
-                            marketPulse.vix.regime === 'NORMAL' ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' : 
-                            'bg-rose-500/20 text-rose-300 border-rose-500/30'
-                          }`}>
-                            {marketPulse.vix.regime}
-                          </span>
-                        )}
                       </div>
                     );
                   })}
-
-                  {marketPulse.mins_to_mis_squareoff > 0 && (
-                    <div className="px-3 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-mono shrink-0 flex items-center gap-1.5 font-bold">
-                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-                      {scannerMarket === 'IN' ? 'Auto-Square-Off' : 'Market Close'} in {marketPulse.mins_to_mis_squareoff}m
-                    </div>
-                  )}
                 </div>
               </div>
 
-              {/* Live Sectoral Heatmap Flow Strip */}
-              {marketPulse.sectors && marketPulse.sectors.length > 0 && (
-                <div className="flex items-center gap-2 overflow-x-auto w-full pt-2.5 border-t border-white/[0.06] scrollbar-none text-[11px] font-mono">
-                  <div className="flex items-center gap-1.5 text-slate-400 uppercase tracking-wider font-sans font-bold text-[10px] shrink-0 pr-1">
-                    <Flame className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Sector Flow:</span>
+              {/* Advance-Decline Breadth */}
+              {marketPulse.advance_decline && (
+                <div className="pt-2 border-t border-white/[0.06] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs font-mono">
+                  <div className="flex items-center gap-4">
+                    <span className="text-slate-400">
+                      Market Breadth:{' '}
+                      <strong className="text-emerald-400">{marketPulse.advance_decline.advances} Adv</strong> /{' '}
+                      <strong className="text-rose-400">{marketPulse.advance_decline.declines} Dec</strong>{' '}
+                      ({marketPulse.advance_decline.ratio}×)
+                    </span>
+                    <span className="text-slate-500 text-[11px] font-sans">
+                      {marketPulse.advance_decline.ratio > 1.2 ? '🟢 Strong Bullish Breadth' : marketPulse.advance_decline.ratio < 0.8 ? '🔴 Heavy Selloff Breadth' : '🟡 Balanced Breadth'}
+                    </span>
                   </div>
-                  {marketPulse.sectors.map((sec) => (
-                    <div
-                      key={sec.symbol || sec.name}
-                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#070a10] border border-white/[0.06] shrink-0"
-                    >
-                      <span className="text-slate-300 font-sans font-medium">{String(sec?.name || sec?.symbol || 'Sector').replace('NIFTY ', '')}</span>
-                      <span className={`font-bold tabular-nums ${(sec.change_pct || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {(sec.change_pct || 0) >= 0 ? '+' : ''}{sec.change_pct}%
-                      </span>
-                    </div>
-                  ))}
+                  {marketPulse.mins_to_close !== null && (
+                    <span className="text-[11px] text-slate-400">
+                      Auto Square-Off in: <strong className="text-cyan-300 font-bold">{marketPulse.mins_to_close} mins</strong>
+                    </span>
+                  )}
                 </div>
               )}
             </div>
           )}
 
           {/* ── TOP TERMINAL BAR & CONTROLS ── */}
-          <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-2 border-b border-white/[0.06]">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 bg-gradient-to-tr from-emerald-500/15 to-cyan-500/15 border border-cyan-500/30 rounded-2xl shadow-sm">
-                <Activity className="w-5 h-5 text-cyan-400 animate-pulse" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white">
-                    Intraday Quantitative Desk
-                  </h1>
-                  <span className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 rounded-full">
-                    High-Frequency
-                  </span>
-                </div>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Institutional session anchors, volume delta, Camarilla levels &amp; friction engine
-                </p>
-              </div>
-            </div>
+          <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 bg-[#0b0f17]/90 border border-white/[0.08] rounded-2xl p-3 sm:p-4 backdrop-blur-md shadow-lg shadow-black/30">
+            {/* Search & Ticker Command */}
+            <form onSubmit={handleSearchSubmit} className="relative flex-1 max-w-md">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Jump to Ticker (e.g. RELIANCE, TCS, SILVERBEES, NVDA) ⌘K"
+                className="w-full pl-10 pr-10 py-2 bg-[#070a10] border border-white/[0.08] focus:border-cyan-500/50 rounded-xl text-xs sm:text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-cyan-500/50 transition"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </form>
 
             {/* Quick Controls Ribbon */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 lg:pb-0 scrollbar-none flex-wrap sm:flex-nowrap">
               {/* Market Switcher */}
-              <div className="flex items-center bg-[#0a0e16] border border-white/[0.08] rounded-xl p-1 text-xs font-semibold">
+              <div className="flex items-center bg-[#070a10] p-1 rounded-xl border border-white/[0.08]">
                 <button
-                  onClick={() => { setScannerMarket('IN'); changeTicker('RELIANCE.NS'); }}
-                  className={`px-3 py-1.5 rounded-lg transition flex items-center gap-1.5 ${
-                    scannerMarket === 'IN' 
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold shadow-sm' 
-                      : 'text-slate-400 hover:text-white'
+                  onClick={() => setScannerMarket('IN')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                    scannerMarket === 'IN'
+                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   <span>🇮🇳</span>
-                  <span>NSE / BSE</span>
+                  <span>NSE</span>
                 </button>
                 <button
-                  onClick={() => { setScannerMarket('US'); changeTicker('NVDA'); }}
-                  className={`px-3 py-1.5 rounded-lg transition flex items-center gap-1.5 ${
-                    scannerMarket === 'US' 
-                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold shadow-sm' 
-                      : 'text-slate-400 hover:text-white'
+                  onClick={() => setScannerMarket('US')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                    scannerMarket === 'US'
+                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   <span>🇺🇸</span>
-                  <span>US Markets</span>
+                  <span>US</span>
                 </button>
               </div>
 
               {/* Auto-Refresh Control */}
-              <div className="flex items-center bg-[#0a0e16] border border-white/[0.08] rounded-xl p-1 text-xs">
-                <div className="flex items-center gap-1.5 px-2 py-1 text-slate-400">
-                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-cyan-400' : 'text-slate-400'}`} />
-                  <span className="text-[11px] font-medium text-slate-400">Auto:</span>
-                  <select
-                    value={autoRefreshSecs}
-                    onChange={(e) => setAutoRefreshSecs(Number(e.target.value))}
-                    className="bg-transparent text-white font-mono text-xs focus:outline-none cursor-pointer"
-                  >
-                    <option value={10} className="bg-slate-900">10s</option>
-                    <option value={15} className="bg-slate-900">15s</option>
-                    <option value={30} className="bg-slate-900">30s</option>
-                    <option value={60} className="bg-slate-900">60s</option>
-                    <option value={0} className="bg-slate-900">Paused</option>
-                  </select>
-                  {autoRefreshSecs > 0 && (
-                    <span className="text-[10px] font-mono font-bold text-cyan-400 px-1 bg-cyan-500/10 rounded">
-                      {refreshCountdown}s
-                    </span>
-                  )}
-                </div>
+              <div className="flex items-center bg-[#070a10] p-1 rounded-xl border border-white/[0.08] text-xs font-mono">
+                <button
+                  onClick={() => setAutoRefreshSecs(prev => prev === 0 ? 30 : 0)}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition flex items-center gap-1.5 ${
+                    autoRefreshSecs > 0
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-slate-800 text-slate-400 border border-slate-700'
+                  }`}
+                  title="Toggle 30s auto-refresh interval"
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${autoRefreshSecs > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+                  <span>{autoRefreshSecs > 0 ? `${refreshCountdown}s` : 'PAUSED'}</span>
+                </button>
                 <button
                   onClick={() => fetchData(false)}
-                  disabled={loading}
-                  className="p-1.5 bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg transition"
-                  title="Force Refresh Data Now"
+                  disabled={isRefreshing}
+                  className="p-1.5 hover:text-cyan-400 text-slate-400 rounded-lg transition disabled:opacity-50"
+                  title="Force instant refresh"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-cyan-400' : ''}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-cyan-400' : ''}`} />
                 </button>
               </div>
 
-              {/* Desk Utilities Toolbar */}
-              <div className="flex items-center bg-[#0a0e16] border border-white/[0.08] rounded-xl p-1 text-xs gap-1">
-                {/* Audio Alerts */}
-                <button
-                  onClick={() => {
-                    const next = !soundAlerts;
-                    setSoundAlerts(next);
-                    if (next) {
-                      try {
-                        const ctx = getAudioContext();
-                        if (ctx && ctx.state === 'running') {
-                          const now = ctx.currentTime;
-                          const osc = ctx.createOscillator();
-                          const gain = ctx.createGain();
-                          osc.type = 'sine';
-                          osc.frequency.setValueAtTime(659.25, now);
-                          gain.gain.setValueAtTime(0.08, now);
-                          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-                          osc.connect(gain);
-                          gain.connect(ctx.destination);
-                          osc.start(now);
-                          osc.stop(now + 0.2);
-                        }
-                      } catch (_) {}
-                    }
-                  }}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition font-medium ${
-                    soundAlerts
-                      ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                  title={soundAlerts ? 'Audio Alerts Active' : 'Audio Alerts Muted'}
-                >
-                  {soundAlerts ? <Volume2 className="w-3.5 h-3.5 text-cyan-400" /> : <VolumeX className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">{soundAlerts ? 'Audio' : 'Mute'}</span>
-                </button>
+              {/* Audio Alerts */}
+              <button
+                onClick={() => setSoundAlerts(prev => !prev)}
+                className={`p-2 rounded-xl border transition ${
+                  soundAlerts
+                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40 shadow-sm shadow-cyan-500/20'
+                    : 'bg-[#070a10] text-slate-400 border-white/[0.08] hover:text-slate-200'
+                }`}
+                title={soundAlerts ? 'Sound Alerts: ENABLED (Click to mute)' : 'Sound Alerts: MUTED (Click to enable)'}
+              >
+                {soundAlerts ? <Volume2 className="w-4 h-4 text-cyan-400" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
+              </button>
 
-                {/* Trader's Scratchpad Toggle */}
-                <button
-                  onClick={() => setScratchpadOpen(!scratchpadOpen)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition font-medium ${
-                    scratchpadOpen
-                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                  title="Open Trader Journal & Execution Notes"
-                >
-                  <Edit3 className="w-3.5 h-3.5 text-amber-400" />
-                  <span className="hidden sm:inline">Journal</span>
-                </button>
+              {/* Trader's Scratchpad Toggle */}
+              <button
+                onClick={() => setScratchpadOpen(prev => !prev)}
+                className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition flex items-center gap-1.5 ${
+                  scratchpadOpen
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-sm'
+                    : 'bg-[#070a10] text-slate-400 border-white/[0.08] hover:text-slate-200'
+                }`}
+                title="Toggle Trader's Scratchpad Journal (J)"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Journal</span>
+              </button>
 
-                {/* Keyboard Shortcuts */}
-                <button
-                  onClick={() => setShowHotkeysModal(true)}
-                  className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-slate-400 hover:text-slate-200 transition font-medium"
-                  title="Keyboard Shortcuts (Press '?')"
-                >
-                  <Keyboard className="w-3.5 h-3.5 text-cyan-400" />
-                  <kbd className="px-1 rounded bg-slate-800 text-[10px] text-cyan-300 font-mono">?</kbd>
-                </button>
+              {/* Keyboard Shortcuts */}
+              <button
+                onClick={() => setShowHotkeysModal(true)}
+                className="p-2 rounded-xl bg-[#070a10] text-slate-400 border border-white/[0.08] hover:text-cyan-400 transition"
+                title="Keyboard Shortcuts (?)"
+              >
+                <Keyboard className="w-4 h-4" />
+              </button>
 
-                {/* Export CSV */}
-                <button
-                  onClick={handleExportIntradayCSV}
-                  disabled={!data?.candles?.length}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-400 hover:text-cyan-300 disabled:opacity-40 transition font-medium cursor-pointer"
-                  title="Export Intraday Candle Data to CSV"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">CSV</span>
-                </button>
-              </div>
-            </div>
-          </header>
-
-          {/* ── TICKER COMMAND BAR & SEARCH ── */}
-          <div className="space-y-2 bg-[#0b0f17]/90 border border-white/[0.08] rounded-2xl p-2.5 sm:p-3 backdrop-blur-md shadow-md">
-            {/* Pinned Watchlist */}
-            {pinnedTickers.length > 0 && (
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs border-b border-white/[0.06] scrollbar-none">
-                <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider pl-1 pr-1 shrink-0 flex items-center gap-1 font-mono">
-                  <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                  Pinned:
-                </span>
-                {pinnedTickers.map(sym => (
-                  <div
-                    key={sym}
-                    className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 transition border ${
-                      ticker === sym
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-sm'
-                        : 'bg-[#070a10] text-slate-300 border-white/[0.06] hover:border-slate-700'
-                    }`}
-                  >
-                    <button
-                      onClick={() => changeTicker(sym)}
-                      className="cursor-pointer font-mono text-[11px]"
-                    >
-                      {sym.split('.')[0]}
-                    </button>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); togglePinTicker(sym); }}
-                      className="text-slate-500 hover:text-rose-400 ml-1"
-                      title="Unpin ticker"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
-                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider pl-1 pr-1 shrink-0 font-mono">
-                  Active Desk:
-                </span>
-                {QUICK_TICKERS.filter(t => t.market === scannerMarket).map(t => (
-                  <button
-                    key={t.symbol}
-                    onClick={() => changeTicker(t.symbol)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition flex items-center gap-1.5 ${
-                      ticker === t.symbol
-                        ? 'bg-gradient-to-r from-emerald-500/20 to-cyan-500/20 text-emerald-300 border border-emerald-500/40 font-bold shadow-sm'
-                        : 'bg-[#070a10] hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-white/[0.06]'
-                    }`}
-                  >
-                    <span>{t.name}</span>
-                    <span className="text-[10px] text-slate-500 font-mono">({t.symbol.split('.')[0]})</span>
-                  </button>
-                ))}
-              </div>
-
-              <form onSubmit={handleSearchSubmit} className="relative w-full md:w-auto md:min-w-[280px]">
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  placeholder={`Search ${scannerMarket === 'IN' ? 'NSE stock (e.g. SBIN)' : 'US stock (e.g. AMD)'}... (Press '/')`}
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  className="w-full bg-[#070a10] border border-white/[0.1] rounded-xl pl-9 pr-14 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition font-mono"
-                />
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                <kbd className="absolute right-3 top-2 px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-400 font-mono border border-slate-700">
-                  /
-                </kbd>
-              </form>
+              {/* Export CSV */}
+              <button
+                onClick={handleExportIntradayCSV}
+                className="p-2 rounded-xl bg-[#070a10] text-slate-400 border border-white/[0.08] hover:text-cyan-400 transition"
+                title="Export Intraday Candlestick Data to CSV"
+              >
+                <Download className="w-4 h-4" />
+              </button>
             </div>
           </div>
 
-          {/* ── INSTITUTIONAL TRAP ALERT BANNER ── */}
-          {data?.trap_detection && data.trap_detection.status !== 'NONE' && (
-            <div className={`p-3.5 rounded-2xl border flex items-center gap-3 backdrop-blur-md shadow-lg ${
-              data.trap_detection.status === 'BULL_TRAP'
-                ? 'bg-rose-950/40 border-rose-500/40 text-rose-200'
-                : 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
-            }`}>
-              <AlertTriangle className={`w-5 h-5 shrink-0 ${data.trap_detection.status === 'BULL_TRAP' ? 'text-rose-400' : 'text-emerald-400'}`} />
-              <div className="flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-bold text-xs uppercase tracking-wide">{data.trap_detection.title}</span>
-                  <InfoBadge infoKey="institutional_trap_detector" />
-                </div>
-                <p className="text-xs text-slate-300 mt-0.5">{data.trap_detection.desc}</p>
-              </div>
-            </div>
-          )}
+          {/* ── PINNED DESK WATCHLIST STRIP ── */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none text-xs font-mono">
+            <span className="text-[11px] font-sans font-bold text-slate-500 uppercase tracking-wider shrink-0 flex items-center gap-1">
+              <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
+              Desk Watchlist:
+            </span>
+            {pinnedTickers.map((sym) => (
+              <button
+                key={sym}
+                onClick={() => changeTicker(sym)}
+                className={`px-2.5 py-1 rounded-xl border font-bold transition shrink-0 flex items-center gap-1.5 ${
+                  ticker === sym
+                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-sm'
+                    : 'bg-[#070a10] text-slate-400 border-white/[0.06] hover:border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                <span>{sym.split('.')[0]}</span>
+                {ticker === sym && <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />}
+              </button>
+            ))}
+            <div className="h-4 w-px bg-white/[0.08] mx-1 shrink-0" />
+            {QUICK_TICKERS.filter(q => q.market === scannerMarket && !pinnedTickers.includes(q.symbol)).slice(0, 6).map((q) => (
+              <button
+                key={q.symbol}
+                onClick={() => changeTicker(q.symbol)}
+                className="px-2.5 py-1 rounded-xl bg-[#070a10]/60 text-slate-500 hover:text-slate-300 border border-white/[0.04] hover:border-white/[0.1] font-medium transition shrink-0"
+              >
+                {q.name}
+              </button>
+            ))}
+          </div>
 
-          {/* ── LOADING SKELETON ── */}
-          {loading && !data && (
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 sm:gap-3">
-              {[...Array(6)].map((_, i) => (
-                <div key={i} className="bg-[#0b0f17]/80 border border-white/[0.06] rounded-2xl p-4 animate-pulse">
-                  <div className="h-3 w-20 bg-slate-800 rounded mb-3" />
-                  <div className="h-7 w-28 bg-slate-800 rounded mb-2" />
-                  <div className="h-2 w-16 bg-slate-800/60 rounded" />
+          {/* ── INSTITUTIONAL TRAP ALERT BANNER ── */}
+          {((data?.trap_detection && data.trap_detection.status !== 'NONE') || (data?.trap_alert && data.trap_alert.status !== 'NONE')) && (() => {
+            const trap = data.trap_detection || data.trap_alert;
+            return (
+              <div className={`rounded-2xl p-3.5 border flex items-start gap-3 shadow-lg backdrop-blur-md animate-pulse ${
+                trap.status === 'BULL_TRAP'
+                  ? 'bg-rose-950/40 border-rose-500/40 text-rose-200 shadow-rose-950/30'
+                  : 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200 shadow-emerald-950/30'
+              }`}>
+                <AlertTriangle className={`w-5 h-5 shrink-0 ${trap.status === 'BULL_TRAP' ? 'text-rose-400' : 'text-emerald-400'}`} />
+                <div className="flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-xs uppercase tracking-wide">{trap.title}</span>
+                    <InfoBadge infoKey="institutional_trap_detector" />
+                  </div>
+                  <p className="text-xs text-slate-300 mt-0.5">{trap.desc}</p>
                 </div>
-              ))}
-            </div>
-          )}
+              </div>
+            );
+          })()}
 
           {/* ── ACTIVE TICKER HEADLINE TELEMETRY (6 Responsive Cards) ── */}
           {data && (
@@ -1371,39 +1368,22 @@ export default function IntradayTerminal() {
                     <h2 className={`text-xl sm:text-2xl font-black font-mono tracking-tight tabular-nums transition-colors duration-300 ${
                       priceFlash === 'up' ? 'text-emerald-300' : priceFlash === 'down' ? 'text-rose-300' : 'text-white'
                     }`}>
-                      {currSym}{data.current_price?.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {currSym}{data.current_price !== undefined ? Number(data.current_price).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}
                     </h2>
                     <div className="flex items-center justify-between gap-1 mt-0.5">
                       <span className={`text-xs font-bold font-mono tabular-nums flex items-center ${data.change >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                         {data.change >= 0 ? <ArrowUpRight className="w-3.5 h-3.5 mr-0.5 shrink-0" /> : <ArrowDownRight className="w-3.5 h-3.5 mr-0.5 shrink-0" />}
-                        {data.change >= 0 ? '+' : ''}{data.change} ({data.change >= 0 ? '+' : ''}{data.change_pct}%)
+                        {data.change >= 0 ? '+' : ''}{Number(data.change || 0).toFixed(2)} ({data.change >= 0 ? '+' : ''}{Number(data.change_pct || 0).toFixed(2)}%)
                       </span>
-                      {(() => {
-                        const open = tradeLog.filter(t => t.status === 'OPEN' && t.ticker === ticker.split('.')[0]);
-                        if (!open.length || !data.current_price) return null;
-                        const unrealized = open.reduce((sum, t) => {
-                          const pnl = t.direction === 'LONG'
-                            ? (data.current_price - t.entry) * t.qty
-                            : (t.entry - data.current_price) * t.qty;
-                          return sum + pnl;
-                        }, 0);
-                        return (
-                          <span className={`text-[9px] font-bold font-mono px-1.5 py-0.5 rounded border tabular-nums ${
-                            unrealized >= 0 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
-                          }`}>
-                            {unrealized >= 0 ? '+' : ''}{currSym}{Math.round(unrealized)}
-                          </span>
-                        );
-                      })()}
                     </div>
                   </div>
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2 pt-2 border-t border-white/[0.06] font-mono tabular-nums">
-                    <span>O: <strong className="text-slate-200">{currSym}{data.open}</strong></span>
-                    <span>H: <strong className="text-emerald-400">{currSym}{data.high}</strong></span>
-                    <span>L: <strong className="text-rose-400">{currSym}{data.low}</strong></span>
+                    <span>O: <strong className="text-slate-200">{currSym}{Number(data.open || 0).toFixed(2)}</strong></span>
+                    <span>H: <strong className="text-emerald-400">{currSym}{Number(data.high || 0).toFixed(2)}</strong></span>
+                    <span>L: <strong className="text-rose-400">{currSym}{Number(data.low || 0).toFixed(2)}</strong></span>
                   </div>
                   {data.high > data.low && data.current_price ? (
                     <div className="mt-1.5 space-y-0.5">
@@ -1428,52 +1408,45 @@ export default function IntradayTerminal() {
               {/* Card 2: Intraday VWAP & Bands */}
               {(() => {
                 const vwapDist = data.signals?.vwap_distance_pct ?? (
-                  data.vwap && data.current_price
-                    ? Number((((data.current_price - data.vwap) / data.vwap) * 100).toFixed(2))
-                    : 0
+                  data.vwap ? Math.round(((data.current_price - data.vwap) / data.vwap) * 10000) / 100 : 0
                 );
-                const vwapBias = data.vwap_bias || (data.current_price >= (data.vwap || 0) ? 'BULLISH (ABOVE)' : 'BEARISH (BELOW)');
-                const isBull = String(vwapBias).toUpperCase().includes('BULL');
-                const lastCandle = candles.length > 0 ? candles[candles.length - 1] : null;
-                const upper2 = data.upper_band_2 || lastCandle?.upper_band_2 || (data.vwap ? Number((data.vwap * 1.01).toFixed(2)) : '—');
-                const lower2 = data.lower_band_2 || lastCandle?.lower_band_2 || (data.vwap ? Number((data.vwap * 0.99).toFixed(2)) : '—');
-
+                const lastCandle = candles[candles.length - 1];
+                const upper2 = data.upper_band_2 || lastCandle?.upper_band_2;
+                const lower2 = data.lower_band_2 || lastCandle?.lower_band_2;
+                const isAboveVwap = data.current_price >= data.vwap;
                 return (
                   <div className="bg-[#0b0f17]/90 border border-white/[0.08] rounded-2xl p-3 sm:p-3.5 flex flex-col justify-between shadow-md shadow-black/30">
                     <div>
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-slate-300 flex items-center gap-1">
                           Session VWAP
-                          <InfoBadge infoKey="vwap" />
+                          <InfoBadge infoKey="vwap_bands" />
                         </span>
-                        <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border tabular-nums ${
-                          vwapDist >= 0 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                        <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border uppercase tabular-nums ${
+                          isAboveVwap ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
                         }`}>
-                          {vwapDist >= 0 ? '+' : ''}{vwapDist}%
+                          {isAboveVwap ? 'BULL' : 'BEAR'} ({vwapDist >= 0 ? '+' : ''}{vwapDist}%)
                         </span>
                       </div>
                       <div className="mt-1">
-                        <p className="text-xl sm:text-2xl font-black font-mono tracking-tight text-cyan-400 tabular-nums">
-                          {currSym}{data.vwap?.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <p className={`text-xl sm:text-2xl font-black font-mono tracking-tight tabular-nums ${isAboveVwap ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {currSym}{Number(data.vwap || 0).toFixed(2)}
                         </p>
-                        <p className="text-xs text-slate-400 mt-0.5 font-mono">
-                          Bias:{' '}
-                          <span className={`font-semibold ${isBull ? 'text-emerald-400' : 'text-rose-400'}`}>
-                            {vwapBias}
-                          </span>
+                        <p className="text-xs text-slate-400 mt-0.5 truncate font-mono">
+                          Dist: <span className="font-semibold text-slate-200">{currSym}{Math.abs(data.current_price - data.vwap).toFixed(2)}</span>
                         </p>
                       </div>
                     </div>
 
                     <div>
                       <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2 pt-2 border-t border-white/[0.06] font-mono tabular-nums">
-                        <span>+2σ: <strong className="text-cyan-300">{currSym}{upper2}</strong></span>
-                        <span>-2σ: <strong className="text-cyan-300">{currSym}{lower2}</strong></span>
+                        <span>+2σ: <strong className="text-slate-300">{upper2 ? `${currSym}${Number(upper2).toFixed(1)}` : '—'}</strong></span>
+                        <span>-2σ: <strong className="text-slate-300">{lower2 ? `${currSym}${Number(lower2).toFixed(1)}` : '—'}</strong></span>
                       </div>
                       <div className="mt-1.5 flex items-center justify-between text-[8px] text-slate-500 font-mono">
-                        <span>Oversold Floor</span>
-                        <span className="text-cyan-400">±2σ Envelope</span>
-                        <span>Overbought Cap</span>
+                        <span>-2σ Oversold</span>
+                        <span className="text-cyan-400">{isAboveVwap ? 'Buyer Control' : 'Seller Control'}</span>
+                        <span>+2σ Stretch</span>
                       </div>
                     </div>
                   </div>
@@ -1493,8 +1466,8 @@ export default function IntradayTerminal() {
                     </span>
                   </div>
                   <div className="mt-1">
-                    <p className={`text-xl sm:text-2xl font-black font-mono tracking-tight tabular-nums ${(data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {(data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct) >= 0 ? '+' : ''}{data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct}%
+                    <p className={`text-xl sm:text-2xl font-black font-mono tracking-tight tabular-nums ${(data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {(data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct ?? 0) >= 0 ? '+' : ''}{Number(data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct ?? 0).toFixed(2)}%
                     </p>
                     <p className="text-xs text-slate-400 mt-0.5 truncate font-mono">
                       Spread: <span className="font-semibold text-slate-200">{data.relative_strength?.status || 'Neutral'}</span>
@@ -1504,13 +1477,13 @@ export default function IntradayTerminal() {
 
                 <div>
                   <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2 pt-2 border-t border-white/[0.06] font-mono tabular-nums">
-                    <span>Idx: <strong className={data.relative_strength?.benchmark_change_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{data.relative_strength?.benchmark_change_pct >= 0 ? '+' : ''}{data.relative_strength?.benchmark_change_pct}%</strong></span>
+                    <span>Idx: <strong className={data.relative_strength?.benchmark_change_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{data.relative_strength?.benchmark_change_pct >= 0 ? '+' : ''}{Number(data.relative_strength?.benchmark_change_pct || 0).toFixed(2)}%</strong></span>
                     <span className="text-slate-300 truncate max-w-[130px]">{data.relative_strength?.status || 'Tracking'}</span>
                   </div>
                   <div className="mt-1.5 flex items-center justify-between text-[8px] text-slate-500 font-mono">
                     <span>Lagging</span>
-                    <span className={(data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                      {(data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct) >= 0 ? 'Outperforming' : 'Underperforming'}
+                    <span className={(data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                      {(data.relative_strength?.relative_perf_pct ?? data.relative_strength?.alpha_pct ?? 0) >= 0 ? 'Outperforming' : 'Underperforming'}
                     </span>
                     <span>Leading</span>
                   </div>
@@ -1526,26 +1499,26 @@ export default function IntradayTerminal() {
                       <InfoBadge infoKey="pre_market_gap" />
                     </span>
                     <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border uppercase tabular-nums ${
-                      data.gap_analysis?.gap_pct >= 0 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                      (data.gap_analysis?.gap_pct || 0) >= 0 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
                     }`}>
                       {data.gap_analysis?.gap_type?.replace(/_/g, ' ') || 'FLAT'}
                     </span>
                   </div>
                   <div className="mt-1">
-                    <p className={`text-xl sm:text-2xl font-black font-mono tracking-tight tabular-nums ${data.gap_analysis?.gap_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {data.gap_analysis?.gap_pct >= 0 ? '+' : ''}{data.gap_analysis?.gap_pct}%
+                    <p className={`text-xl sm:text-2xl font-black font-mono tracking-tight tabular-nums ${(data.gap_analysis?.gap_pct || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {(data.gap_analysis?.gap_pct || 0) >= 0 ? '+' : ''}{Number(data.gap_analysis?.gap_pct || 0).toFixed(2)}%
                     </p>
                     <p className="text-xs text-slate-400 mt-0.5 font-mono">
-                      Points: <span className="font-semibold text-slate-200">{currSym}{data.gap_analysis?.gap_pts}</span>
+                      Points: <span className="font-semibold text-slate-200">{currSym}{Number(data.gap_analysis?.gap_pts || 0).toFixed(2)}</span>
                     </p>
                   </div>
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2 pt-2 border-t border-white/[0.06] font-mono tabular-nums">
-                    <span>Prev: <strong className="text-slate-300">{currSym}{data.gap_analysis?.prev_close}</strong></span>
+                    <span>PDC: <strong className="text-slate-200">{currSym}{Number(data.gap_analysis?.prev_close || data.prev_close || 0).toFixed(2)}</strong></span>
                     <span>Fill: <strong className={data.gap_analysis?.gap_filled ? 'text-emerald-400' : 'text-amber-400'}>
-                      {data.gap_analysis?.gap_filled ? 'FILLED' : `OPEN (${currSym}${data.gap_analysis?.gap_fill_dist})`}
+                      {data.gap_analysis?.gap_filled ? 'FILLED' : `OPEN (${currSym}${Number(data.gap_analysis?.gap_fill_dist || 0).toFixed(1)})`}
                     </strong></span>
                   </div>
                   <div className="mt-1.5 flex items-center justify-between text-[8px] text-slate-500 font-mono">
@@ -1557,52 +1530,63 @@ export default function IntradayTerminal() {
               </div>
 
               {/* Card 5: Composite Quant Bias Score */}
-              <div className="bg-[#0b0f17]/90 border border-white/[0.08] rounded-2xl p-3 sm:p-3.5 flex flex-col justify-between shadow-md shadow-black/30">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-300 flex items-center gap-1">
-                      Quant Bias
-                      <InfoBadge infoKey="intraday_quant_score" />
-                    </span>
-                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border uppercase ${
-                      String(data.signals?.overall_bias || '').toUpperCase().includes('BUY')
-                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                        : String(data.signals?.overall_bias || '').toUpperCase().includes('SELL')
-                        ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
-                        : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                    }`}>
-                      {data.signals?.overall_bias || 'NEUTRAL'}
-                    </span>
-                  </div>
-                  <div className="mt-1">
-                    <div className="flex items-baseline gap-1">
-                      <span className={`text-xl sm:text-2xl font-black font-mono tracking-tight tabular-nums ${data.signals.quant_score >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {data.signals.quant_score >= 0 ? '+' : ''}{data.signals.quant_score}
-                      </span>
-                      <span className="text-[11px] text-slate-500 font-mono">/ 100</span>
-                    </div>
-                    <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5">
-                      <div
-                        className={`h-full transition-all duration-500 ${data.signals.quant_score >= 0 ? 'bg-emerald-400' : 'bg-rose-400'}`}
-                        style={{ width: `${Math.abs(data.signals.quant_score)}%` }}
-                      />
-                    </div>
-                  </div>
-                </div>
+              {(() => {
+                const quantScore = data.signals?.quant_score || 0;
+                const checklist = data.signals?.checklist || [];
+                const bullCount = data.signals?.bullish_count ?? checklist.filter(c => c.status === 'BULLISH').length;
+                const bearCount = data.signals?.bearish_count ?? checklist.filter(c => c.status === 'BEARISH').length;
+                const totalTested = Math.max(1, bullCount + bearCount);
+                const confPct = data.signals?.confidence_pct ?? Math.round((bullCount / totalTested) * 100);
 
-                <div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2 pt-2 border-t border-white/[0.06] font-mono tabular-nums">
-                    <span>Bull: <strong className="text-emerald-400">{data.signals?.bullish_count || 0}</strong></span>
-                    <span>Bear: <strong className="text-rose-400">{data.signals?.bearish_count || 0}</strong></span>
-                    <span>Conf: <strong className="text-cyan-300">{Math.round((data.signals?.bullish_count || 0) / Math.max(1, (data.signals?.bullish_count || 0) + (data.signals?.bearish_count || 0)) * 100)}%</strong></span>
+                return (
+                  <div className="bg-[#0b0f17]/90 border border-white/[0.08] rounded-2xl p-3 sm:p-3.5 flex flex-col justify-between shadow-md shadow-black/30">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+                          Quant Bias
+                          <InfoBadge infoKey="intraday_quant_score" />
+                        </span>
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border uppercase ${
+                          String(data.signals?.overall_bias || '').toUpperCase().includes('BUY')
+                            ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                            : String(data.signals?.overall_bias || '').toUpperCase().includes('SELL')
+                            ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                            : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                        }`}>
+                          {data.signals?.overall_bias || 'NEUTRAL'}
+                        </span>
+                      </div>
+                      <div className="mt-1">
+                        <div className="flex items-baseline gap-1">
+                          <span className={`text-xl sm:text-2xl font-black font-mono tracking-tight tabular-nums ${quantScore >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {quantScore >= 0 ? '+' : ''}{quantScore}
+                          </span>
+                          <span className="text-[11px] text-slate-500 font-mono">/ 100</span>
+                        </div>
+                        <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5">
+                          <div
+                            className={`h-full transition-all duration-500 ${quantScore >= 0 ? 'bg-emerald-400' : 'bg-rose-400'}`}
+                            style={{ width: `${Math.min(100, Math.abs(quantScore))}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2 pt-2 border-t border-white/[0.06] font-mono tabular-nums">
+                        <span>Bull: <strong className="text-emerald-400">{bullCount}</strong></span>
+                        <span>Bear: <strong className="text-rose-400">{bearCount}</strong></span>
+                        <span>Conf: <strong className="text-cyan-300">{confPct}%</strong></span>
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between text-[8px] text-slate-500 font-mono">
+                        <span>Bearish</span>
+                        <span className="text-slate-400">{data.signals?.risk_regime?.split('(')[0] || 'Multi-Model'}</span>
+                        <span>Bullish</span>
+                      </div>
+                    </div>
                   </div>
-                  <div className="mt-1.5 flex items-center justify-between text-[8px] text-slate-500 font-mono">
-                    <span>Bearish</span>
-                    <span className="text-slate-400">{data.signals?.risk_regime || 'Multi-Model Engine'}</span>
-                    <span>Bullish</span>
-                  </div>
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Card 6: Supertrend & Momentum Signal */}
               <div className="bg-[#0b0f17]/90 border border-white/[0.08] rounded-2xl p-3 sm:p-3.5 flex flex-col justify-between shadow-md shadow-black/30">
@@ -1620,12 +1604,12 @@ export default function IntradayTerminal() {
                   </div>
                   <div className="mt-1">
                     <p className={`text-xl sm:text-2xl font-black font-mono tracking-tight tabular-nums ${data.supertrend_dir === 1 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {currSym}{data.supertrend?.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                      {currSym}{Number(data.supertrend || 0).toFixed(2)}
                     </p>
                     <p className="text-xs text-slate-400 mt-0.5 font-mono tabular-nums">
                       RSI:{' '}
                       <span className={`font-bold ${data.rsi >= 70 ? 'text-rose-400' : data.rsi <= 30 ? 'text-emerald-400' : 'text-slate-200'}`}>
-                        {data.rsi?.toFixed(1)}
+                        {Number(data.rsi || 50).toFixed(1)}
                       </span>
                       {data.rsi >= 70 && <span className="text-rose-400 ml-1 text-[9px] font-bold">OB</span>}
                       {data.rsi <= 30 && <span className="text-emerald-400 ml-1 text-[9px] font-bold">OS</span>}
@@ -1670,15 +1654,10 @@ export default function IntradayTerminal() {
                       <h3 className="text-xs font-bold text-white tracking-wide uppercase font-mono">
                         Circuit Limits &amp; Volatility Corridor
                       </h3>
-                      <InfoBadge
-                        title="Regulatory Circuit Corridor"
-                        what="The mandatory price collar (±10% for Indian securities, ±20% for US) set from previous close. Orders beyond these limits freeze or halt."
-                        why="Crucial for intraday traders to avoid having capital locked in limit-up / limit-down circuit freezes."
-                        interpretation="Approaching (<1%) indicates extreme directional pressure with imminent auction freeze risk."
-                      />
+                      <InfoBadge infoKey="circuit_limits" />
                     </div>
                     <p className="text-[11px] text-slate-400 font-mono">
-                      Band: <strong className="text-slate-200">±{data.circuit_bands.band_pct}%</strong> from Prev Close ({currSym}{data.prev_close || data.open})
+                      Band: <strong className="text-slate-200">±{data.circuit_bands.band_pct}%</strong> from Prev Close ({currSym}{Number(data.prev_close || data.open || 0).toFixed(2)})
                     </p>
                   </div>
                 </div>
@@ -1700,7 +1679,7 @@ export default function IntradayTerminal() {
                 </div>
               </div>
 
-              {/* Visual Corridor Bar & Boundaries */}
+              {/* Visual Corridor Bar */}
               {(() => {
                 const cb = data.circuit_bands;
                 const lower = cb.lower_band || (data.current_price * 0.9);
@@ -1714,81 +1693,74 @@ export default function IntradayTerminal() {
 
                 return (
                   <div className="space-y-1.5 pt-1">
-                    {/* Flank prices and central track */}
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
-                      {/* Left Flank: Lower Circuit */}
+                      {/* Left: LC */}
                       <div className="md:col-span-3 p-2.5 rounded-xl bg-[#070a10] border border-rose-500/20 flex items-center justify-between">
                         <div>
                           <span className="text-[10px] text-slate-400 uppercase font-mono font-bold block">
                             Lower Circuit (LC)
                           </span>
                           <span className="text-base font-black font-mono text-rose-400 tabular-nums">
-                            {currSym}{lower.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            {currSym}{Number(lower).toFixed(2)}
                           </span>
                         </div>
                         <div className="text-right">
                           <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                            -{cb.dist_to_lower_pct}% cushion
+                            -{Number(cb.dist_to_lower_pct || 0).toFixed(1)}% cushion
                           </span>
                           <span className="text-[9px] text-slate-500 block font-mono mt-0.5">Floor Freeze</span>
                         </div>
                       </div>
 
-                      {/* Center Track: Full allowable band representation */}
+                      {/* Center Track */}
                       <div className="md:col-span-6 px-1 space-y-1">
                         <div className="relative w-full h-4 bg-slate-950 rounded-full border border-slate-800 overflow-visible">
-                          {/* Active day session range shaded bar */}
                           <div
                             className="absolute top-0 bottom-0 bg-gradient-to-r from-rose-500/25 via-cyan-500/25 to-emerald-500/25 rounded-full border-t border-b border-cyan-400/30"
                             style={{
                               left: `${lowPos}%`,
                               width: `${sessionRangeWidth}%`,
                             }}
-                            title={`Session Range: ${currSym}${data.low} - ${currSym}${data.high}`}
+                            title={`Session Range: ${currSym}${Number(data.low || 0).toFixed(2)} - ${currSym}${Number(data.high || 0).toFixed(2)}`}
                           />
-
-                          {/* Prev Close Anchor Marker */}
                           <div
                             className="absolute top-[-2px] bottom-[-2px] w-0.5 bg-slate-400 z-10"
                             style={{ left: `${prevClosePos}%` }}
-                            title={`Previous Close: ${currSym}${data.prev_close}`}
+                            title={`Previous Close: ${currSym}${Number(data.prev_close || 0).toFixed(2)}`}
                           >
                             <span className="absolute -top-3.5 -translate-x-1/2 text-[8px] font-mono text-slate-400 font-bold whitespace-nowrap">
                               PC
                             </span>
                           </div>
-
-                          {/* Current Price Pin */}
                           <div
                             className="absolute top-[-4px] bottom-[-4px] w-2 -ml-1 rounded-full bg-cyan-400 shadow-[0_0_8px_#22d3ee] z-20 transition-all duration-300"
                             style={{ left: `${currPos}%` }}
-                            title={`Current Price: ${currSym}${data.current_price}`}
+                            title={`Current Price: ${currSym}${Number(data.current_price || 0).toFixed(2)}`}
                           />
                         </div>
 
-                        {/* Track Legend */}
                         <div className="flex items-center justify-between text-[9px] text-slate-500 font-mono pt-1">
-                          <span>LC ({currSym}{lower.toFixed(0)})</span>
+                          <span>LC ({currSym}{Number(lower).toFixed(1)})</span>
                           <span className="text-slate-400">
-                            LTP: <strong className="text-cyan-300">{currSym}{data.current_price}</strong> ({currPos.toFixed(0)}% of band)
+                            LTP: <strong className="text-cyan-300">{currSym}{Number(data.current_price || 0).toFixed(2)}</strong> ({currPos.toFixed(0)}% of band)
                           </span>
-                          <span>UC ({currSym}{upper.toFixed(0)})</span>
+                          <span>UC ({currSym}{Number(upper).toFixed(1)})</span>
                         </div>
                       </div>
 
-                      {/* Right Flank: Upper Circuit */}
+                      {/* Right: UC */}
                       <div className="md:col-span-3 p-2.5 rounded-xl bg-[#070a10] border border-emerald-500/20 flex items-center justify-between">
                         <div>
                           <span className="text-[10px] text-slate-400 uppercase font-mono font-bold block">
                             Upper Circuit (UC)
                           </span>
                           <span className="text-base font-black font-mono text-emerald-400 tabular-nums">
-                            {currSym}{upper.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            {currSym}{Number(upper).toFixed(2)}
                           </span>
                         </div>
                         <div className="text-right">
                           <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                            +{cb.dist_to_upper_pct}% headroom
+                            +{Number(cb.dist_to_upper_pct || 0).toFixed(1)}% cushion
                           </span>
                           <span className="text-[9px] text-slate-500 block font-mono mt-0.5">Ceiling Freeze</span>
                         </div>
@@ -1801,29 +1773,30 @@ export default function IntradayTerminal() {
           )}
 
           {/* ── MAIN WORKSTATION GRID (Chart & Plan Left, Microstructure Sidebar Right) ── */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
 
-            {/* ── LEFT DESK: CHART + ACTIONABLE BATTLE PLAN + JOURNAL (8 Spans) ── */}
-            <div className={`xl:col-span-8 space-y-4 ${
-              fullscreenChart ? 'fixed inset-0 z-[150] bg-[#06080d] p-4 sm:p-6 overflow-y-auto' : ''
-            }`}>
-              
+            {/* ── LEFT DESK: CHART + BATTLE PLAN + JOURNAL (8 Spans) ── */}
+            <div className="xl:col-span-8 space-y-4">
+
               {/* Candlestick & Technical Canvas Card */}
-              <div className="bg-[#0b0f17]/90 border border-white/[0.08] rounded-2xl p-3 sm:p-5 backdrop-blur-md shadow-xl space-y-3">
-                
-                {/* Horizontal Tool Ribbon */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-white/[0.06]">
-                  {/* Left: Timeframe pills & Zoom */}
-                  <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
+              <div className="bg-[#0b0f17]/90 border border-white/[0.08] rounded-2xl p-3 sm:p-4 backdrop-blur-md shadow-xl space-y-3">
+
+                {/* Tool Ribbon */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2 border-b border-white/[0.06]">
+                  {/* Left: Timeframe pills & View Presets */}
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     {/* Timeframe Selector */}
-                    <div className="flex items-center gap-1 bg-[#070a10] p-1 rounded-xl border border-white/[0.06] shrink-0">
+                    <div className="flex items-center bg-[#070a10] p-0.5 rounded-xl border border-white/[0.08]">
                       {TIMEFRAMES.map((tf) => (
                         <button
-                          key={tf.label}
-                          onClick={() => { setCandleInterval(tf.interval); setPeriod(tf.period); }}
-                          className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition ${
+                          key={tf.interval}
+                          onClick={() => {
+                            setCandleInterval(tf.interval);
+                            setPeriod(tf.period);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition ${
                             candleInterval === tf.interval
-                              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm font-bold'
+                              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm'
                               : 'text-slate-400 hover:text-slate-200'
                           }`}
                         >
@@ -1832,185 +1805,165 @@ export default function IntradayTerminal() {
                       ))}
                     </div>
 
-                    {/* Viewport Zoom */}
-                    <div className="flex items-center gap-1 bg-[#070a10] p-1 rounded-xl border border-white/[0.06] shrink-0">
-                      {[
-                        { id: 'all', label: 'All' },
-                        { id: '60', label: '60b' },
-                        { id: '30', label: '30b' },
-                      ].map((z) => (
+                    {/* View Presets */}
+                    <div className="hidden sm:flex items-center bg-[#070a10] p-0.5 rounded-xl border border-white/[0.08]">
+                      {VIEW_PRESETS.map((p) => (
                         <button
-                          key={z.id}
-                          onClick={() => setCandleSlice(z.id)}
-                          className={`px-2 py-1 text-[11px] font-semibold rounded-lg transition ${
-                            candleSlice === z.id
-                              ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40 font-bold shadow-sm'
+                          key={p.id}
+                          onClick={() => applyViewPreset(p.id)}
+                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition ${
+                            activePreset === p.id
+                              ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
                               : 'text-slate-400 hover:text-slate-200'
                           }`}
                         >
-                          {z.label}
+                          {p.label}
                         </button>
                       ))}
                     </div>
 
                     {/* Candle Mode */}
-                    <button
-                      onClick={() => setCandleMode(candleMode === 'regular' ? 'heikin_ashi' : 'regular')}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded-xl transition border shrink-0 flex items-center gap-1 ${
-                        candleMode === 'heikin_ashi'
-                          ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 font-bold'
-                          : 'bg-[#070a10] text-slate-400 border-white/[0.06] hover:text-white'
-                      }`}
-                      title="Toggle Heikin-Ashi (HotKey: 'K')"
-                    >
-                      <span>🥢</span>
-                      <span>{candleMode === 'heikin_ashi' ? 'Heikin-Ashi' : 'Candles'}</span>
-                    </button>
+                    <div className="flex items-center bg-[#070a10] p-0.5 rounded-xl border border-white/[0.08]">
+                      <button
+                        onClick={() => setCandleMode('regular')}
+                        className={`px-2 py-1 rounded-lg text-xs font-semibold transition ${
+                          candleMode === 'regular'
+                            ? 'bg-slate-800 text-white font-bold'
+                            : 'text-slate-500 hover:text-slate-300'
+                        }`}
+                      >
+                        Candles
+                      </button>
+                      <button
+                        onClick={() => setCandleMode('heikin_ashi')}
+                        className={`px-2 py-1 rounded-lg text-xs font-semibold transition ${
+                          candleMode === 'heikin_ashi'
+                            ? 'bg-slate-800 text-white font-bold'
+                            : 'text-slate-500 hover:text-slate-300'
+                        }`}
+                      >
+                        Heikin Ashi
+                      </button>
+                    </div>
                   </div>
 
                   {/* Right: Overlays Dropdown, Price Alert, Fullscreen */}
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2">
                     {/* Overlays Popover Toggle */}
                     <div className="relative">
                       <button
                         onClick={() => setShowOverlaysMenu(!showOverlaysMenu)}
-                        className={`px-2.5 py-1 text-xs font-semibold rounded-xl transition border flex items-center gap-1.5 ${
-                          showOverlaysMenu || activeOverlaysCount > 0
-                            ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40 font-bold shadow-sm'
-                            : 'bg-[#070a10] text-slate-400 border-white/[0.06] hover:text-white'
+                        className={`px-2.5 py-1 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition ${
+                          showOverlaysMenu
+                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                            : 'bg-[#070a10] text-slate-400 border-white/[0.08] hover:text-slate-200'
                         }`}
                       >
                         <Layers className="w-3.5 h-3.5" />
                         <span>Overlays</span>
-                        <span className="px-1.5 py-0.2 rounded-full bg-cyan-400 text-slate-950 font-black text-[9px]">
-                          {activeOverlaysCount}
-                        </span>
-                        <ChevronDown className={`w-3 h-3 transition-transform ${showOverlaysMenu ? 'rotate-180' : ''}`} />
+                        <ChevronDown className="w-3 h-3" />
                       </button>
 
                       {/* Dropdown Menu */}
                       {showOverlaysMenu && (
-                        <div className="absolute right-0 mt-2 z-50 w-64 bg-[#0a0e16] border border-white/10 rounded-2xl p-2.5 shadow-2xl backdrop-blur-xl space-y-1">
-                          <div className="flex items-center justify-between pb-2 border-b border-white/[0.06] px-1 text-xs font-bold text-slate-300">
-                            <span>Chart Indicators &amp; Levels</span>
-                            <button onClick={() => setShowOverlaysMenu(false)} className="text-slate-500 hover:text-white">
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                          <div className="space-y-1 max-h-72 overflow-y-auto scrollbar-thin">
-                            {[
-                              { label: 'Session VWAP', active: showVWAP, toggle: () => setShowVWAP(!showVWAP), color: 'bg-cyan-400' },
-                              { label: '±2σ VWAP Bands', active: showVWAPBands, toggle: () => setShowVWAPBands(!showVWAPBands), color: 'bg-cyan-300' },
-                              { label: 'Supertrend Line', active: showSupertrend, toggle: () => setShowSupertrend(!showSupertrend), color: 'bg-emerald-400' },
-                              { label: 'EMA 9 / 21 Crossover', active: showEMA, toggle: () => setShowEMA(!showEMA), color: 'bg-purple-400' },
-                              { label: '200 EMA Anchor', active: showEMA200, toggle: () => setShowEMA200(!showEMA200), color: 'bg-amber-400' },
-                              { label: 'ORB 15m Box', active: showORB, toggle: () => setShowORB(!showORB), color: 'bg-amber-500' },
-                              { label: 'Camarilla H3/H4 & L3/L4', active: showCamarilla, toggle: () => setShowCamarilla(!showCamarilla), color: 'bg-rose-400' },
-                              { label: 'Previous Day High/Low', active: showPDH, toggle: () => setShowPDH(!showPDH), color: 'bg-amber-300' },
-                              { label: 'Central Pivot Range (CPR)', active: showCPR, toggle: () => setShowCPR(!showCPR), color: 'bg-indigo-400' },
-                            ].map((item, idx) => (
-                              <button
-                                key={idx}
-                                onClick={item.toggle}
-                                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition ${
-                                  item.active ? 'bg-cyan-500/10 text-cyan-200 font-semibold' : 'text-slate-400 hover:bg-slate-900'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <span className={`w-2 h-2 rounded-full ${item.color}`} />
-                                  <span>{item.label}</span>
-                                </div>
-                                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${item.active ? 'bg-cyan-500/20 text-cyan-300 font-bold' : 'bg-slate-800 text-slate-500'}`}>
-                                  {item.active ? 'ON' : 'OFF'}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
+                        <div className="absolute right-0 top-full mt-1.5 w-60 bg-[#0b0f17] border border-slate-700/80 rounded-2xl p-2.5 shadow-2xl z-50 space-y-1.5 text-xs">
+                          <span className="text-[10px] font-mono text-slate-500 uppercase px-2 font-bold block pb-1 border-b border-white/[0.06]">
+                            Chart Overlays &amp; Indicators
+                          </span>
+                          {[
+                            { label: 'Session VWAP Line', checked: showVWAP, toggle: () => setShowVWAP(!showVWAP) },
+                            { label: 'VWAP ±1σ, ±2σ Bands', checked: showVWAPBands, toggle: () => setShowVWAPBands(!showVWAPBands) },
+                            { label: 'Supertrend (10, 3)', checked: showSupertrend, toggle: () => setShowSupertrend(!showSupertrend) },
+                            { label: 'EMA 9 & EMA 21 Ribbon', checked: showEMA, toggle: () => setShowEMA(!showEMA) },
+                            { label: '200 EMA Anchor', checked: showEMA200, toggle: () => setShowEMA200(!showEMA200) },
+                            { label: 'Bollinger Bands (20, 2σ)', checked: showBollinger, toggle: () => setShowBollinger(!showBollinger) },
+                            { label: 'CPR Cloud (Pivot, TC, BC)', checked: showCPR, toggle: () => setShowCPR(!showCPR) },
+                            { label: 'Camarilla Levels (H3/H4, L3/L4)', checked: showCamarilla, toggle: () => setShowCamarilla(!showCamarilla) },
+                            { label: 'ORB 15m Range Corridor', checked: showORB, toggle: () => setShowORB(!showORB) },
+                            { label: 'Previous Day High / Low', checked: showPDH, toggle: () => setShowPDH(!showPDH) },
+                            { label: 'Execution Bracket (Entry/Stop/Targets)', checked: showBracket, toggle: () => setShowBracket(!showBracket) },
+                          ].map((item, idx) => (
+                            <label key={idx} className="flex items-center justify-between px-2 py-1 hover:bg-slate-900 rounded-lg cursor-pointer">
+                              <span className="text-slate-300 font-medium">{item.label}</span>
+                              <input
+                                type="checkbox"
+                                checked={item.checked}
+                                onChange={item.toggle}
+                                className="rounded bg-slate-950 border-slate-700 text-cyan-500 focus:ring-0"
+                              />
+                            </label>
+                          ))}
                         </div>
                       )}
                     </div>
 
                     {/* Price Alert Mini */}
-                    {data && (
-                      <div className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs ${
-                        alertTriggered
-                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 shadow-sm'
-                          : 'bg-[#070a10] border-white/[0.06] text-slate-400'
-                      }`}>
-                        {alertTriggered ? <Bell className="w-3.5 h-3.5 text-amber-400 animate-bounce" /> : <BellOff className="w-3.5 h-3.5 text-slate-500" />}
-                        <select
-                          value={alertAbove ? 'above' : 'below'}
-                          onChange={e => { setAlertAbove(e.target.value === 'above'); setAlertTriggered(false); }}
-                          className="bg-transparent text-[11px] font-mono focus:outline-none cursor-pointer text-slate-300"
+                    <div className="flex items-center bg-[#070a10] border border-white/[0.08] rounded-xl px-2 py-1 gap-1.5 text-xs font-mono">
+                      <Bell className={`w-3.5 h-3.5 ${alertPrice ? 'text-amber-400' : 'text-slate-500'}`} />
+                      <input
+                        type="number"
+                        step="any"
+                        value={alertPrice}
+                        onChange={(e) => {
+                          setAlertPrice(e.target.value);
+                          setAlertTriggered(false);
+                          if (data?.current_price && parseFloat(e.target.value) > data.current_price) {
+                            setAlertAbove(true);
+                          } else {
+                            setAlertAbove(false);
+                          }
+                        }}
+                        placeholder="Alert Price"
+                        className="w-16 bg-transparent text-white focus:outline-none placeholder-slate-600 text-xs tabular-nums"
+                      />
+                      {alertPrice && (
+                        <button
+                          onClick={() => {
+                            setAlertPrice('');
+                            setAlertTriggered(false);
+                          }}
+                          className="text-slate-500 hover:text-white"
                         >
-                          <option value="above" className="bg-slate-900">≥</option>
-                          <option value="below" className="bg-slate-900">≤</option>
-                        </select>
-                        <input
-                          type="number"
-                          placeholder={data.current_price?.toFixed(0)}
-                          value={alertPrice}
-                          onChange={e => { setAlertPrice(e.target.value); setAlertTriggered(false); }}
-                          className="w-14 bg-transparent font-mono text-xs text-white placeholder-slate-600 focus:outline-none tabular-nums"
-                        />
-                        {alertPrice && (
-                          <button
-                            onClick={() => { setAlertPrice(''); setAlertTriggered(false); }}
-                            className="text-slate-400 hover:text-rose-400 transition p-0.5"
-                            title="Clear price alert"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-                    )}
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
 
                     {/* Fullscreen Button */}
                     <button
                       onClick={() => setFullscreenChart(!fullscreenChart)}
-                      className="p-1.5 rounded-xl bg-[#070a10] border border-white/[0.06] text-slate-400 hover:text-white transition"
-                      title={fullscreenChart ? 'Exit Fullscreen' : 'Fullscreen Chart (Press F)'}
+                      className="p-1.5 rounded-xl bg-[#070a10] text-slate-400 border border-white/[0.08] hover:text-slate-200 transition"
+                      title={fullscreenChart ? 'Exit Fullscreen' : 'Fullscreen Chart'}
                     >
-                      {fullscreenChart ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                      {fullscreenChart ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
                     </button>
                   </div>
                 </div>
 
                 {/* Live / Crosshair Inspection HUD Strip */}
-                <div className="min-h-[28px] py-1 flex items-center justify-between text-[11px] font-mono text-slate-400 px-2.5 bg-[#070a10] rounded-xl border border-white/[0.06] overflow-x-auto scrollbar-none">
-                  {hoveredCandle || (candles.length > 0 ? candles[candles.length - 1] : null) ? (() => {
-                    const c = hoveredCandle || candles[candles.length - 1];
+                <div className="min-h-[22px] px-1 flex items-center justify-between text-xs font-mono tabular-nums overflow-x-auto scrollbar-none">
+                  {candles.length > 0 ? (() => {
+                    const lastCandle = candles[candles.length - 1];
+                    const active = hoveredCandle || lastCandle;
                     const isLive = !hoveredCandle;
                     return (
-                      <div className="flex items-center gap-3 w-full justify-between shrink-0 tabular-nums">
-                        <div className="flex items-center gap-3">
-                          {isLive ? (
-                            <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 text-[10px] font-bold flex items-center gap-1 font-sans">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" /> LIVE
-                            </span>
-                          ) : (
-                            <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold font-sans">
-                              INSPECT
-                            </span>
-                          )}
-                          {candleMode === 'heikin_ashi' && (
-                            <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 text-[10px] font-bold font-sans">
-                              HA SMOOTHED
-                            </span>
-                          )}
-                          <span>Time: <strong className="text-white">{c.time}</strong></span>
-                          <span>O: <strong className="text-slate-200">{c.open}</strong></span>
-                          <span>H: <strong className="text-emerald-400">{c.high}</strong></span>
-                          <span>L: <strong className="text-rose-400">{c.low}</strong></span>
-                          <span>C: <strong className={c.close >= c.open ? 'text-emerald-400' : 'text-rose-400'}>{c.close}</strong></span>
-                          <span>Vol: <strong className="text-cyan-300">{c.volume?.toLocaleString()}</strong></span>
-                          {c.vwap && <span>VWAP: <strong className="text-cyan-400">{c.vwap}</strong></span>}
-                          {c.ema200 > 0 && <span>EMA200: <strong className="text-amber-400">{c.ema200}</strong></span>}
-                          {c.atr > 0 && <span>ATR: <strong className="text-amber-300">{c.atr}</strong></span>}
-                        </div>
-                        <div className="hidden md:flex items-center text-[10px] text-slate-500 font-sans">
-                          {isLive ? 'Hover chart to inspect ticks' : 'Crosshair active'}
-                        </div>
+                      <div className="flex items-center gap-3 text-[11px] text-slate-400 flex-wrap">
+                        <span className="text-slate-500">
+                          {isLive ? 'LIVE' : 'INSPECT'}: <strong className="text-white">{active.time}</strong>
+                        </span>
+                        <span>O: <strong className="text-slate-200">{Number(active.open).toFixed(2)}</strong></span>
+                        <span>H: <strong className="text-emerald-400">{Number(active.high).toFixed(2)}</strong></span>
+                        <span>L: <strong className="text-rose-400">{Number(active.low).toFixed(2)}</strong></span>
+                        <span>C: <strong className={active.close >= active.open ? 'text-emerald-400' : 'text-rose-400'}>{Number(active.close).toFixed(2)}</strong></span>
+                        <span>Vol: <strong className="text-slate-300">{Number(active.volume || 0).toLocaleString()}</strong></span>
+                        {showVWAP && active.vwap && <span>VWAP: <strong className="text-cyan-300">{Number(active.vwap).toFixed(2)}</strong></span>}
+                        {showSupertrend && active.supertrend && (
+                          <span>ST: <strong className={active.supertrend_dir === 1 ? 'text-emerald-400' : 'text-rose-400'}>{Number(active.supertrend).toFixed(2)}</strong></span>
+                        )}
+                        {active.rsi && <span>RSI: <strong className={active.rsi >= 70 ? 'text-rose-400' : active.rsi <= 30 ? 'text-emerald-400' : 'text-slate-300'}>{Number(active.rsi).toFixed(1)}</strong></span>}
+                        {active.rvol && active.rvol >= 1.5 && (
+                          <span className="text-amber-400 font-bold bg-amber-500/15 px-1 rounded">RVOL {active.rvol}×</span>
+                        )}
                       </div>
                     );
                   })() : (
@@ -2019,7 +1972,7 @@ export default function IntradayTerminal() {
                 </div>
 
                 {/* High-Resolution Candlestick SVG Canvas */}
-                <div className="relative w-full overflow-hidden bg-[#070a10] rounded-2xl border border-white/[0.06]">
+                <div className={`relative w-full overflow-hidden bg-[#070a10] rounded-2xl border border-white/[0.06] ${fullscreenChart ? 'fixed inset-4 z-50 p-4 bg-[#070a10]/98 shadow-2xl flex flex-col justify-center' : ''}`}>
                   {loading && (
                     <div className="absolute inset-0 bg-[#070a10]/80 backdrop-blur-sm flex items-center justify-center z-20">
                       <div className="flex items-center gap-2 text-cyan-400 text-sm font-semibold">
@@ -2039,7 +1992,7 @@ export default function IntradayTerminal() {
                         Intraday chart data may be temporarily unavailable for {ticker}. Select an active stock to continue:
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                        {['RELIANCE.NS', 'TCS.NS', 'INFY.NS', 'TATASTEEL.NS', 'NVDA', 'AAPL'].map(sym => (
+                        {['RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'INFY.NS', 'SILVERBEES.NS', 'NVDA', 'AAPL'].map(sym => (
                           <button
                             key={sym}
                             onClick={() => changeTicker(sym)}
@@ -2088,15 +2041,15 @@ export default function IntradayTerminal() {
                               y1={y}
                               x2={chartWidth - padding.right}
                               y2={y}
-                              stroke="#334155"
-                              strokeDasharray="3 3"
-                              strokeOpacity={0.25}
+                              stroke="#ffffff"
+                              strokeOpacity={0.06}
+                              strokeDasharray="2 3"
                             />
                             <text
                               x={chartWidth - padding.right + 6}
                               y={y + 3}
                               fill="#64748b"
-                              fontSize="9"
+                              fontSize="8.5"
                               fontFamily="monospace"
                               textAnchor="start"
                             >
@@ -2109,36 +2062,30 @@ export default function IntradayTerminal() {
                       {/* Previous Day High / Low Lines */}
                       {showPDH && data?.pivots?.daily_levels && (() => {
                         const { pdh, pdl } = data.pivots.daily_levels;
+                        const yPdh = yScale(pdh);
+                        const yPdl = yScale(pdl);
                         return (
-                          <>
-                            {pdh > 0 && (
-                              <g>
-                                <line x1={padding.left} y1={yScale(pdh)} x2={chartWidth - padding.right} y2={yScale(pdh)} stroke="#f59e0b" strokeWidth="1" strokeDasharray="4 3" strokeOpacity={0.75} />
-                                <text x={chartWidth - padding.right + 6} y={yScale(pdh) + 3} fill="#f59e0b" fontSize="8" fontFamily="monospace" fontWeight="bold">PDH</text>
-                              </g>
-                            )}
-                            {pdl > 0 && (
-                              <g>
-                                <line x1={padding.left} y1={yScale(pdl)} x2={chartWidth - padding.right} y2={yScale(pdl)} stroke="#f59e0b" strokeWidth="1" strokeDasharray="4 3" strokeOpacity={0.75} />
-                                <text x={chartWidth - padding.right + 6} y={yScale(pdl) + 3} fill="#f59e0b" fontSize="8" fontFamily="monospace" fontWeight="bold">PDL</text>
-                              </g>
-                            )}
-                          </>
+                          <g>
+                            <line x1={padding.left} y1={yPdh} x2={chartWidth - padding.right} y2={yPdh} stroke="#3b82f6" strokeWidth="1" strokeDasharray="4 3" strokeOpacity={0.7} />
+                            <text x={padding.left + 6} y={yPdh - 3} fill="#60a5fa" fontSize="8" fontFamily="monospace">PDH ({Number(pdh).toFixed(2)})</text>
+
+                            <line x1={padding.left} y1={yPdl} x2={chartWidth - padding.right} y2={yPdl} stroke="#3b82f6" strokeWidth="1" strokeDasharray="4 3" strokeOpacity={0.7} />
+                            <text x={padding.left + 6} y={yPdl + 9} fill="#60a5fa" fontSize="8" fontFamily="monospace">PDL ({Number(pdl).toFixed(2)})</text>
+                          </g>
                         );
                       })()}
 
                       {/* Opening Range Breakout (ORB 15m) Box */}
-                      {showORB && data?.orb && (() => {
+                      {showORB && data?.orb?.high_15m && (() => {
                         const { high_15m, low_15m } = data.orb;
-                        if (!high_15m || !low_15m) return null;
                         const yH = yScale(high_15m);
                         const yL = yScale(low_15m);
                         const rectW = chartWidth - padding.left - padding.right;
                         return (
                           <g>
                             <rect x={padding.left} y={Math.min(yH, yL)} width={rectW} height={Math.max(Math.abs(yL - yH), 2)} fill="#f59e0b" fillOpacity={0.04} stroke="#f59e0b" strokeWidth="0.8" strokeDasharray="3 3" />
-                            <text x={padding.left + 6} y={yH - 4} fill="#f59e0b" fontSize="8" fontFamily="monospace" fontWeight="bold">ORB 15m High ({high_15m})</text>
-                            <text x={padding.left + 6} y={yL + 10} fill="#f59e0b" fontSize="8" fontFamily="monospace" fontWeight="bold">ORB 15m Low ({low_15m})</text>
+                            <text x={padding.left + 6} y={yH - 4} fill="#f59e0b" fontSize="8" fontFamily="monospace" fontWeight="bold">ORB 15m High ({Number(high_15m).toFixed(2)})</text>
+                            <text x={padding.left + 6} y={yL + 10} fill="#f59e0b" fontSize="8" fontFamily="monospace" fontWeight="bold">ORB 15m Low ({Number(low_15m).toFixed(2)})</text>
                           </g>
                         );
                       })()}
@@ -2152,9 +2099,9 @@ export default function IntradayTerminal() {
                         const yP = yScale(pivot);
                         return (
                           <g>
-                            <rect x={padding.left} y={Math.min(yTc, yBc)} width={chartWidth - padding.left - padding.right} height={Math.max(Math.abs(yBc - yTc), 2)} fill="#6366f1" fillOpacity={0.06} />
+                            <rect x={padding.left} y={Math.min(yTc, yBc)} width={chartWidth - padding.left - padding.right} height={Math.max(Math.abs(yBc - yTc), 2)} fill="#6366f1" fillOpacity={0.07} />
                             <line x1={padding.left} y1={yP} x2={chartWidth - padding.right} y2={yP} stroke="#6366f1" strokeWidth="1" strokeDasharray="3 2" strokeOpacity={0.7} />
-                            <text x={padding.left + 6} y={yP - 3} fill="#818cf8" fontSize="8" fontFamily="monospace">CPR Pivot ({pivot})</text>
+                            <text x={padding.left + 6} y={yP - 3} fill="#818cf8" fontSize="8" fontFamily="monospace">CPR Pivot ({Number(pivot).toFixed(2)})</text>
                           </g>
                         );
                       })()}
@@ -2163,122 +2110,156 @@ export default function IntradayTerminal() {
                       {showCamarilla && data?.pivots?.camarilla && (() => {
                         const { h4, h3, l3, l4 } = data.pivots.camarilla;
                         return (
-                          <>
-                            {h4 > 0 && (
-                              <g>
-                                <line x1={padding.left} y1={yScale(h4)} x2={chartWidth - padding.right} y2={yScale(h4)} stroke="#10b981" strokeWidth="1" strokeDasharray="2 2" strokeOpacity={0.8} />
-                                <text x={padding.left + 6} y={yScale(h4) - 3} fill="#10b981" fontSize="7" fontFamily="monospace">Cam H4 Breakout</text>
-                              </g>
-                            )}
-                            {h3 > 0 && (
-                              <g>
-                                <line x1={padding.left} y1={yScale(h3)} x2={chartWidth - padding.right} y2={yScale(h3)} stroke="#f43f5e" strokeWidth="1" strokeDasharray="2 2" strokeOpacity={0.7} />
-                                <text x={padding.left + 6} y={yScale(h3) - 3} fill="#f43f5e" fontSize="7" fontFamily="monospace">Cam H3 Resistance</text>
-                              </g>
-                            )}
-                            {l3 > 0 && (
-                              <g>
-                                <line x1={padding.left} y1={yScale(l3)} x2={chartWidth - padding.right} y2={yScale(l3)} stroke="#10b981" strokeWidth="1" strokeDasharray="2 2" strokeOpacity={0.7} />
-                                <text x={padding.left + 6} y={yScale(l3) + 9} fill="#10b981" fontSize="7" fontFamily="monospace">Cam L3 Support</text>
-                              </g>
-                            )}
-                            {l4 > 0 && (
-                              <g>
-                                <line x1={padding.left} y1={yScale(l4)} x2={chartWidth - padding.right} y2={yScale(l4)} stroke="#f43f5e" strokeWidth="1" strokeDasharray="2 2" strokeOpacity={0.8} />
-                                <text x={padding.left + 6} y={yScale(l4) + 9} fill="#f43f5e" fontSize="7" fontFamily="monospace">Cam L4 Breakdown</text>
-                              </g>
-                            )}
-                          </>
+                          <g>
+                            <line x1={padding.left} y1={yScale(h4)} x2={chartWidth - padding.right} y2={yScale(h4)} stroke="#ef4444" strokeWidth="1" strokeDasharray="2 2" strokeOpacity={0.8} />
+                            <text x={chartWidth - padding.right - 6} y={yScale(h4) - 3} fill="#ef4444" fontSize="8" fontFamily="monospace" textAnchor="end">H4 Breakout ({Number(h4).toFixed(2)})</text>
+
+                            <line x1={padding.left} y1={yScale(h3)} x2={chartWidth - padding.right} y2={yScale(h3)} stroke="#f97316" strokeWidth="1" strokeDasharray="3 2" strokeOpacity={0.8} />
+                            <text x={chartWidth - padding.right - 6} y={yScale(h3) - 3} fill="#f97316" fontSize="8" fontFamily="monospace" textAnchor="end">H3 Short Reversal ({Number(h3).toFixed(2)})</text>
+
+                            <line x1={padding.left} y1={yScale(l3)} x2={chartWidth - padding.right} y2={yScale(l3)} stroke="#10b981" strokeWidth="1" strokeDasharray="3 2" strokeOpacity={0.8} />
+                            <text x={chartWidth - padding.right - 6} y={yScale(l3) + 9} fill="#10b981" fontSize="8" fontFamily="monospace" textAnchor="end">L3 Long Reversal ({Number(l3).toFixed(2)})</text>
+
+                            <line x1={padding.left} y1={yScale(l4)} x2={chartWidth - padding.right} y2={yScale(l4)} stroke="#06b6d4" strokeWidth="1" strokeDasharray="2 2" strokeOpacity={0.8} />
+                            <text x={chartWidth - padding.right - 6} y={yScale(l4) + 9} fill="#06b6d4" fontSize="8" fontFamily="monospace" textAnchor="end">L4 Breakdown ({Number(l4).toFixed(2)})</text>
+                          </g>
+                        );
+                      })()}
+
+                      {/* Bollinger Bands (20, 2σ) Area & Lines */}
+                      {showBollinger && (() => {
+                        const validWithIdx = candles.map((c, i) => ({ c, i })).filter(item => item.c.bb_upper > 0 && item.c.bb_lower > 0);
+                        if (validWithIdx.length < 2) return null;
+                        const topPoints = validWithIdx.map(item => `${xScale(item.i)},${yScale(item.c.bb_upper)}`);
+                        const botPoints = validWithIdx.slice().reverse().map(item => `${xScale(item.i)},${yScale(item.c.bb_lower)}`);
+                        const midPoints = validWithIdx.map(item => `${xScale(item.i)},${yScale(item.c.bb_middle || ((item.c.bb_upper + item.c.bb_lower) / 2))}`);
+                        const polyPoints = [...topPoints, ...botPoints].join(' ');
+                        return (
+                          <g>
+                            <polygon points={polyPoints} fill="#38bdf8" fillOpacity={0.04} />
+                            <polyline points={topPoints.join(' ')} fill="none" stroke="#38bdf8" strokeWidth="0.8" strokeDasharray="2 2" strokeOpacity={0.5} />
+                            <polyline points={midPoints.join(' ')} fill="none" stroke="#38bdf8" strokeWidth="0.8" strokeDasharray="1 2" strokeOpacity={0.4} />
+                            <polyline points={botPoints.join(' ')} fill="none" stroke="#38bdf8" strokeWidth="0.8" strokeDasharray="2 2" strokeOpacity={0.5} />
+                          </g>
                         );
                       })()}
 
                       {/* VWAP Volatility Bands Area */}
-                      {showVWAPBands && (
-                        <path
-                          d={`${candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${yScale(c.upper_band_2 || c.vwap)}`, '')} ${candles.slice().reverse().reduce((acc, c, i) => `${acc} L ${xScale(candles.length - 1 - i)} ${yScale(c.lower_band_2 || c.vwap)}`, '')} Z`}
-                          fill="rgba(56, 189, 248, 0.04)"
-                        />
-                      )}
+                      {showVWAPBands && (() => {
+                        const validWithIdx = candles.map((c, i) => ({ c, i })).filter(item => item.c.upper_band_2 > 0 && item.c.lower_band_2 > 0);
+                        if (validWithIdx.length < 2) return null;
+                        const topPoints = validWithIdx.map(item => `${xScale(item.i)},${yScale(item.c.upper_band_2)}`);
+                        const botPoints = validWithIdx.slice().reverse().map(item => `${xScale(item.i)},${yScale(item.c.lower_band_2)}`);
+                        const polyPoints = [...topPoints, ...botPoints].join(' ');
+                        return (
+                          <polygon points={polyPoints} fill="#06b6d4" fillOpacity={0.05} />
+                        );
+                      })()}
 
                       {/* VWAP ±2σ Band Lines */}
                       {showVWAPBands && (
                         <>
-                          <path
-                            d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${yScale(c.upper_band_2 || c.vwap)}`, '')}
-                            fill="none" stroke="#38bdf8" strokeWidth="0.8" strokeDasharray="2 2" strokeOpacity={0.5}
+                          <polyline
+                            points={candles.map((c, i) => c.upper_band_2 > 0 ? `${xScale(i)},${yScale(c.upper_band_2)}` : null).filter(Boolean).join(' ')}
+                            fill="none"
+                            stroke="#06b6d4"
+                            strokeWidth="1"
+                            strokeDasharray="3 3"
+                            strokeOpacity={0.5}
                           />
-                          <path
-                            d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${yScale(c.lower_band_2 || c.vwap)}`, '')}
-                            fill="none" stroke="#38bdf8" strokeWidth="0.8" strokeDasharray="2 2" strokeOpacity={0.5}
+                          <polyline
+                            points={candles.map((c, i) => c.lower_band_2 > 0 ? `${xScale(i)},${yScale(c.lower_band_2)}` : null).filter(Boolean).join(' ')}
+                            fill="none"
+                            stroke="#06b6d4"
+                            strokeWidth="1"
+                            strokeDasharray="3 3"
+                            strokeOpacity={0.5}
                           />
                         </>
                       )}
 
                       {/* Session VWAP Line */}
                       {showVWAP && (
-                        <path
-                          d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${yScale(c.vwap || c.close)}`, '')}
-                          fill="none" stroke="#0284c7" strokeWidth="2" strokeOpacity={0.9}
+                        <polyline
+                          points={candles.map((c, i) => c.vwap > 0 ? `${xScale(i)},${yScale(c.vwap)}` : null).filter(Boolean).join(' ')}
+                          fill="none"
+                          stroke="#22d3ee"
+                          strokeWidth="1.8"
                         />
                       )}
 
                       {/* EMA 9 Line */}
                       {showEMA && (
-                        <path
-                          d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${yScale(c.ema9 || c.close)}`, '')}
-                          fill="none" stroke="#a855f7" strokeWidth="1.2" strokeOpacity={0.8}
+                        <polyline
+                          points={candles.map((c, i) => c.ema9 > 0 ? `${xScale(i)},${yScale(c.ema9)}` : null).filter(Boolean).join(' ')}
+                          fill="none"
+                          stroke="#38bdf8"
+                          strokeWidth="1.2"
+                          strokeOpacity={0.9}
                         />
                       )}
 
                       {/* EMA 21 Line */}
                       {showEMA && (
-                        <path
-                          d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${yScale(c.ema21 || c.close)}`, '')}
-                          fill="none" stroke="#ec4899" strokeWidth="1.2" strokeOpacity={0.8}
+                        <polyline
+                          points={candles.map((c, i) => c.ema21 > 0 ? `${xScale(i)},${yScale(c.ema21)}` : null).filter(Boolean).join(' ')}
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeWidth="1.2"
+                          strokeOpacity={0.9}
                         />
                       )}
 
                       {/* 200 EMA Line */}
                       {showEMA200 && (
-                        <path
-                          d={candles.filter(c => c.ema200 > 0).reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(candles.indexOf(c))} ${yScale(c.ema200)}`, '')}
-                          fill="none" stroke="#f59e0b" strokeWidth="1.8" strokeOpacity={0.9}
-                        />
-                      )}
-
-                      {/* Supertrend Stepped Line */}
-                      {showSupertrend && (
-                        <path
-                          d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${yScale(c.supertrend || c.close)}`, '')}
+                        <polyline
+                          points={candles.map((c, i) => c.ema200 > 0 ? `${xScale(i)},${yScale(c.ema200)}` : null).filter(Boolean).join(' ')}
                           fill="none"
-                          stroke={data.supertrend_dir === 1 ? '#10b981' : '#f43f5e'}
-                          strokeWidth="1.8"
+                          stroke="#a855f7"
+                          strokeWidth="1.4"
                           strokeDasharray="4 2"
                         />
                       )}
 
+                      {/* Supertrend Stepped Line */}
+                      {showSupertrend && candles.map((c, i) => {
+                        if (i === 0 || !c.supertrend) return null;
+                        const prev = candles[i - 1];
+                        const x1 = xScale(i - 1);
+                        const x2 = xScale(i);
+                        const y1 = yScale(prev.supertrend);
+                        const y2 = yScale(c.supertrend);
+                        const stroke = c.supertrend_dir === 1 ? '#10b981' : '#f43f5e';
+                        return (
+                          <g key={`st-${i}`}>
+                            <line x1={x1} y1={y1} x2={x2} y2={y1} stroke={stroke} strokeWidth="1.6" />
+                            <line x1={x2} y1={y1} x2={x2} y2={y2} stroke={stroke} strokeWidth="1.6" />
+                          </g>
+                        );
+                      })}
+
                       {/* Candlestick Bars */}
                       {candles.map((c, i) => {
-                        const isUp = c.close >= c.open;
                         const x = xScale(i);
                         const yOpen = yScale(c.open);
                         const yClose = yScale(c.close);
                         const yHigh = yScale(c.high);
                         const yLow = yScale(c.low);
-                        const top = Math.min(yOpen, yClose);
-                        const height = Math.max(Math.abs(yOpen - yClose), 1);
+                        const isUp = c.close >= c.open;
                         const color = isUp ? '#10b981' : '#f43f5e';
+                        const bodyY = Math.min(yOpen, yClose);
+                        const bodyH = Math.max(Math.abs(yClose - yOpen), 1.2);
 
                         return (
                           <g key={i}>
                             {/* Candle Wick */}
-                            <line x1={x} y1={yHigh} x2={x} y2={yLow} stroke={color} strokeWidth="1.2" strokeOpacity={0.9} />
+                            <line x1={x} y1={yHigh} x2={x} y2={yLow} stroke={color} strokeWidth="1.2" strokeLinecap="round" />
                             {/* Candle Body */}
                             <rect
                               x={x - candleWidth / 2}
-                              y={top}
+                              y={bodyY}
                               width={candleWidth}
-                              height={height}
+                              height={bodyH}
                               fill={color}
                               rx={0.5}
                             />
@@ -2286,225 +2267,206 @@ export default function IntradayTerminal() {
                         );
                       })}
 
-                      {/* Interactive Price Alert Target Overlay */}
+                      {/* Visual Trade Execution Bracket (Entry / Stop / Targets) */}
+                      {showBracket && data?.battle_plan?.entry_price && (() => {
+                        const bp = data.battle_plan;
+                        const yEntry = yScale(bp.entry_price);
+                        const yStop = yScale(bp.stop_loss);
+                        const yT1 = yScale(bp.target_1);
+                        const yT2 = yScale(bp.target_2);
+                        const rectW = chartWidth - padding.left - padding.right;
+
+                        return (
+                          <g>
+                            {/* Shaded Profit Zone */}
+                            <rect
+                              x={padding.left}
+                              y={Math.min(yEntry, yT2)}
+                              width={rectW}
+                              height={Math.max(Math.abs(yT2 - yEntry), 2)}
+                              fill="#10b981"
+                              fillOpacity={0.06}
+                            />
+                            {/* Shaded Risk Zone */}
+                            <rect
+                              x={padding.left}
+                              y={Math.min(yEntry, yStop)}
+                              width={rectW}
+                              height={Math.max(Math.abs(yStop - yEntry), 2)}
+                              fill="#f43f5e"
+                              fillOpacity={0.07}
+                            />
+
+                            {/* Entry Line */}
+                            <line x1={padding.left} y1={yEntry} x2={chartWidth - padding.right} y2={yEntry} stroke="#22d3ee" strokeWidth="1.2" strokeDasharray="4 3" />
+                            <text x={padding.left + 6} y={yEntry - 3} fill="#22d3ee" fontSize="8" fontFamily="monospace" fontWeight="bold">
+                              ENTRY {currSym}{Number(bp.entry_price).toFixed(2)}
+                            </text>
+
+                            {/* Hard Stop Line */}
+                            <line x1={padding.left} y1={yStop} x2={chartWidth - padding.right} y2={yStop} stroke="#f43f5e" strokeWidth="1.2" strokeDasharray="4 3" />
+                            <text x={padding.left + 6} y={yStop + 9} fill="#f43f5e" fontSize="8" fontFamily="monospace" fontWeight="bold">
+                              STOP {currSym}{Number(bp.stop_loss).toFixed(2)}
+                            </text>
+
+                            {/* Target 1 Line */}
+                            <line x1={padding.left} y1={yT1} x2={chartWidth - padding.right} y2={yT1} stroke="#10b981" strokeWidth="1" strokeDasharray="3 3" />
+                            <text x={chartWidth - padding.right - 6} y={yT1 - 3} fill="#10b981" fontSize="8" fontFamily="monospace" textAnchor="end" fontWeight="bold">
+                              T1 (1.5R) {currSym}{Number(bp.target_1).toFixed(2)}
+                            </text>
+
+                            {/* Target 2 Line */}
+                            <line x1={padding.left} y1={yT2} x2={chartWidth - padding.right} y2={yT2} stroke="#c084fc" strokeWidth="1.2" strokeDasharray="4 2" />
+                            <text x={chartWidth - padding.right - 6} y={yT2 - 3} fill="#c084fc" fontSize="8" fontFamily="monospace" textAnchor="end" fontWeight="bold">
+                              T2 (2.5R) {currSym}{Number(bp.target_2).toFixed(2)}
+                            </text>
+
+                            {/* R:R Badge at right margin */}
+                            <rect x={chartWidth - padding.right + 2} y={yEntry - 7} width={padding.right - 4} height={14} rx={3} fill="#0b0f17" stroke="#22d3ee" strokeWidth="0.8" />
+                            <text x={chartWidth - padding.right + (padding.right - 4)/2} y={yEntry + 3} fill="#22d3ee" fontSize="7" fontFamily="monospace" textAnchor="middle" fontWeight="bold">
+                              {bp.rr_ratio?.split(' ')[0] || '1:2.0'}
+                            </text>
+                          </g>
+                        );
+                      })()}
+
+                      {/* Price Alert Target Overlay */}
                       {alertPrice && !isNaN(parseFloat(alertPrice)) && (() => {
                         const ap = parseFloat(alertPrice);
-                        if (ap < priceMin || ap > priceMax) return null;
-                        const y = yScale(ap);
+                        const yA = yScale(ap);
                         const isTriggered = alertTriggered;
-                        const strokeColor = isTriggered ? '#ef4444' : '#f59e0b';
-                        const bgColor = isTriggered ? '#7f1d1d' : '#78350f';
-                        const textColor = isTriggered ? '#fca5a5' : '#fef3c7';
+                        const alertColor = isTriggered ? '#f43f5e' : '#f59e0b';
                         return (
-                          <g key="chart-alert-overlay" className="transition-all duration-300">
-                            {/* Halo glow when triggered */}
-                            {isTriggered && (
-                              <line
-                                x1={padding.left}
-                                y1={y}
-                                x2={chartWidth - padding.right}
-                                y2={y}
-                                stroke="#ef4444"
-                                strokeWidth="5"
-                                strokeOpacity="0.25"
-                              />
-                            )}
-                            {/* Alert dashed line */}
-                            <line
-                              x1={padding.left}
-                              y1={y}
-                              x2={chartWidth - padding.right}
-                              y2={y}
-                              stroke={strokeColor}
-                              strokeWidth="1.5"
-                              strokeDasharray="5 3"
-                              strokeOpacity={isTriggered ? 1 : 0.85}
-                            />
-                            {/* Left Banner on chart canvas */}
-                            <rect
-                              x={padding.left + 6}
-                              y={y - 14}
-                              width={isTriggered ? 112 : 98}
-                              height={13}
-                              fill={bgColor}
-                              stroke={strokeColor}
-                              strokeWidth="0.8"
-                              rx="2"
-                            />
-                            <text
-                              x={padding.left + 10}
-                              y={y - 4}
-                              fill={textColor}
-                              fontSize="7.5"
-                              fontFamily="monospace"
-                              fontWeight="bold"
-                            >
-                              {isTriggered ? '⚡ ALERT FIRED' : `ALERT ${alertAbove ? '≥' : '≤'} ${currSym}${ap.toFixed(2)}`}
-                            </text>
-                            {/* Right Y-Axis Badge */}
-                            <rect
-                              x={chartWidth - padding.right + 2}
-                              y={y - 8}
-                              width={padding.right - 4}
-                              height={16}
-                              fill={strokeColor}
-                              rx="3"
-                            />
-                            <text
-                              x={chartWidth - padding.right + 5}
-                              y={y + 3}
-                              fill="#000000"
-                              fontSize="8"
-                              fontFamily="monospace"
-                              fontWeight="bold"
-                            >
-                              🔔{alertAbove ? '≥' : '≤'}{ap.toFixed(1)}
+                          <g>
+                            <line x1={padding.left} y1={yA} x2={chartWidth - padding.right} y2={yA} stroke={alertColor} strokeWidth="1.2" strokeDasharray="4 3" />
+                            <text x={padding.left + 6} y={yA - 3} fill={alertColor} fontSize="8" fontFamily="monospace" fontWeight="bold">
+                              🔔 ALERT: {currSym}{ap.toFixed(2)} {isTriggered ? '(TRIGGERED!)' : ''}
                             </text>
                           </g>
                         );
                       })()}
 
                       {/* Interactive Crosshair */}
-                      {hoveredX !== null && hoveredX >= padding.left && hoveredX <= chartWidth - padding.right && (
+                      {hoveredX !== null && hoveredY !== null && (
                         <g>
-                          {/* Vertical Time Line */}
-                          <line
-                            x1={hoveredX}
-                            y1={padding.top}
-                            x2={hoveredX}
-                            y2={chartHeight - padding.bottom}
-                            stroke="#38bdf8"
-                            strokeWidth="1"
-                            strokeDasharray="2 2"
-                            strokeOpacity={0.6}
-                          />
-                          {/* Horizontal Price Line */}
-                          {hoveredY !== null && hoveredY >= padding.top && hoveredY <= chartHeight - padding.bottom && (
-                            <>
-                              <line
-                                x1={padding.left}
-                                y1={hoveredY}
-                                x2={chartWidth - padding.right}
-                                y2={hoveredY}
-                                stroke="#38bdf8"
-                                strokeWidth="1"
-                                strokeDasharray="2 2"
-                                strokeOpacity={0.6}
-                              />
-                              {/* Price Label Badge */}
-                              {(() => {
-                                const innerH = chartHeight - padding.top - padding.bottom;
-                                const pVal = priceMax - ((hoveredY - padding.top) / innerH) * (priceMax - priceMin);
-                                return (
-                                  <g>
-                                    <rect
-                                      x={chartWidth - padding.right + 2}
-                                      y={hoveredY - 8}
-                                      width={padding.right - 4}
-                                      height={16}
-                                      fill="#0284c7"
-                                      rx={3}
-                                    />
-                                    <text
-                                      x={chartWidth - padding.right + 6}
-                                      y={hoveredY + 3}
-                                      fill="#ffffff"
-                                      fontSize="8"
-                                      fontFamily="monospace"
-                                      fontWeight="bold"
-                                    >
-                                      {pVal.toFixed(2)}
-                                    </text>
-                                  </g>
-                                );
-                              })()}
-                            </>
-                          )}
+                          <line x1={hoveredX} y1={padding.top} x2={hoveredX} y2={chartHeight - padding.bottom} stroke="#94a3b8" strokeWidth="0.8" strokeDasharray="3 3" />
+                          <line x1={padding.left} y1={hoveredY} x2={chartWidth - padding.right} y2={hoveredY} stroke="#94a3b8" strokeWidth="0.8" strokeDasharray="3 3" />
+                          {(() => {
+                            const innerH = chartHeight - padding.top - padding.bottom;
+                            const pVal = priceMax - ((hoveredY - padding.top) / innerH) * (priceMax - priceMin);
+                            return (
+                              <g>
+                                <rect x={chartWidth - padding.right + 2} y={hoveredY - 7} width={padding.right - 4} height={14} rx={3} fill="#0f172a" stroke="#38bdf8" strokeWidth="1" />
+                                <text x={chartWidth - padding.right + (padding.right - 4) / 2} y={hoveredY + 3} fill="#38bdf8" fontSize="8" fontFamily="monospace" textAnchor="middle" fontWeight="bold">
+                                  {pVal.toFixed(2)}
+                                </text>
+                              </g>
+                            );
+                          })()}
                         </g>
                       )}
 
                       {/* X-Axis Time Labels */}
-                      {candles.filter((_, i) => i % Math.max(Math.floor(candles.length / 6), 1) === 0).map((c, i, arr) => {
-                        const originalIdx = candles.indexOf(c);
-                        return (
-                          <text
-                            key={i}
-                            x={xScale(originalIdx)}
-                            y={chartHeight - padding.bottom + 16}
-                            fill="#64748b"
-                            fontSize="8"
-                            fontFamily="monospace"
-                            textAnchor="middle"
-                          >
-                            {c.time}
-                          </text>
-                        );
-                      })}
+                      {candles.filter((_, i) => i % Math.max(1, Math.floor(candles.length / 6)) === 0).map((c, idx) => (
+                        <text
+                          key={idx}
+                          x={xScale(candles.indexOf(c))}
+                          y={chartHeight - 12}
+                          fill="#64748b"
+                          fontSize="8.5"
+                          fontFamily="monospace"
+                          textAnchor="middle"
+                        >
+                          {c.time}
+                        </text>
+                      ))}
                     </svg>
                   )}
                 </div>
 
-                {/* Sub-Chart Selector & Canvas */}
+                {/* Sub-Chart Selector & Dedicated Canvas */}
                 <div className="pt-2 border-t border-white/[0.06] space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none text-xs">
-                      <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider font-mono pr-1">Sub-Chart:</span>
-                      {[
-                        { id: 'volume', label: 'Volume + MA' },
-                        { id: 'rsi', label: 'RSI (14)' },
-                        { id: 'macd', label: 'MACD (12,26,9)' },
-                        { id: 'cvd', label: 'CVD Proxy' },
-                        { id: 'atr', label: 'ATR (14)' },
-                      ].map(sc => (
+                  <div className="flex items-center justify-between gap-2 overflow-x-auto pb-1 scrollbar-none">
+                    <div className="flex items-center gap-1">
+                      {SUB_CHARTS.map((sc) => (
                         <button
                           key={sc.id}
                           onClick={() => setActiveSubChart(sc.id)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition shrink-0 ${
+                          className={`px-2.5 py-1 rounded-xl text-xs font-mono font-semibold transition ${
                             activeSubChart === sc.id
-                              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold shadow-sm'
-                              : 'bg-[#070a10] text-slate-400 hover:text-white border border-white/[0.06]'
+                              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm font-bold'
+                              : 'text-slate-400 hover:text-slate-200 bg-[#070a10]'
                           }`}
                         >
                           {sc.label}
                         </button>
                       ))}
                     </div>
-
                     <InfoBadge infoKey={activeSubChart === 'cvd' ? 'order_flow_delta' : activeSubChart === 'volume' ? 'order_flow_delta' : activeSubChart === 'macd' ? 'macd_cross' : 'rsi'} />
                   </div>
 
                   {/* Sub-Chart SVG Container */}
                   <div className="h-28 w-full bg-[#070a10] rounded-xl border border-white/[0.06] overflow-hidden p-1">
+                    {/* 1. Volume & RVOL */}
                     {activeSubChart === 'volume' && (
                       <svg viewBox={`0 0 ${chartWidth} 100`} className="w-full h-full cursor-crosshair select-none touch-none" onTouchStart={handleSubChartTouch} onTouchMove={handleSubChartTouch} onTouchEnd={handleChartTouchEnd} style={{ touchAction: "none" }}>
                         {(() => {
                           const maxVol = Math.max(...candles.map(c => c.volume || 0), 1);
-                          return candles.map((c, i) => {
-                            const isUp = c.close >= c.open;
-                            const h = Math.max(((c.volume || 0) / maxVol) * 85, 2);
-                            return (
-                              <rect
-                                key={i}
-                                x={xScale(i) - candleWidth / 2}
-                                y={100 - h}
-                                width={candleWidth}
-                                height={h}
-                                fill={isUp ? '#10b981' : '#f43f5e'}
-                                fillOpacity={0.65}
-                                rx={0.5}
-                              />
-                            );
-                          });
+                          const lastCandle = candles[candles.length - 1];
+                          const activeCandle = hoveredCandle || lastCandle;
+                          const volVal = activeCandle?.volume || 0;
+                          const rvolVal = activeCandle?.rvol || 1.0;
+                          const isSpikeActive = rvolVal >= 2.0;
+                          const smaPoints = candles.map((c, i) => c.vol_sma > 0 ? `${xScale(i)},${Math.max(15, 100 - (c.vol_sma / maxVol) * 85)}` : null).filter(Boolean).join(' ');
+
+                          return (
+                            <>
+                              <text x={padding.left + 4} y={16} fill="#94a3b8" fontSize="8" fontFamily="monospace">
+                                VOL: <tspan fill="#38bdf8" fontWeight="bold">{formatIndianVolume(volVal)}</tspan> | RVOL: <tspan fill={isSpikeActive ? '#f59e0b' : '#94a3b8'} fontWeight="bold">{Number(rvolVal).toFixed(2)}x</tspan>
+                                {isSpikeActive && <tspan fill="#f59e0b" fontWeight="bold"> ⚡ HIGH VOL SPIKE</tspan>}
+                              </text>
+                              {candles.map((c, i) => {
+                                const isUp = c.close >= c.open;
+                                const h = Math.max(((c.volume || 0) / maxVol) * 85, 2);
+                                const isSpike = c.rvol && c.rvol >= 2.0;
+                                return (
+                                  <rect
+                                    key={i}
+                                    x={xScale(i) - candleWidth / 2}
+                                    y={100 - h}
+                                    width={candleWidth}
+                                    height={h}
+                                    fill={isSpike ? '#f59e0b' : isUp ? '#10b981' : '#f43f5e'}
+                                    fillOpacity={isSpike ? 0.9 : 0.65}
+                                    rx={0.5}
+                                  />
+                                );
+                              })}
+                              {smaPoints && (
+                                <polyline
+                                  points={smaPoints}
+                                  fill="none"
+                                  stroke="#cbd5e1"
+                                  strokeWidth="1"
+                                  strokeDasharray="2 2"
+                                  strokeOpacity={0.6}
+                                />
+                              )}
+                            </>
+                          );
                         })()}
                       </svg>
                     )}
 
+                    {/* 2. RSI (14) */}
                     {activeSubChart === 'rsi' && (
                       <svg viewBox={`0 0 ${chartWidth} 100`} className="w-full h-full cursor-crosshair select-none touch-none" onTouchStart={handleSubChartTouch} onTouchMove={handleSubChartTouch} onTouchEnd={handleChartTouchEnd} style={{ touchAction: "none" }}>
                         {(() => {
                           const lastCandle = candles[candles.length - 1];
                           const activeCandle = hoveredCandle || lastCandle;
                           const activeRsi = (activeCandle?.rsi !== undefined && activeCandle?.rsi !== null) ? activeCandle.rsi : 50;
+                          const rsiPoints = candles.map((c, i) => (typeof c.rsi === 'number' && !isNaN(c.rsi)) ? `${xScale(i)},${Math.max(4, Math.min(96, 100 - (c.rsi / 100) * 100))}` : null).filter(Boolean).join(' ');
+
                           return (
                             <>
                               <rect x={padding.left} y={10} width={chartWidth - padding.left - padding.right} height={20} fill="#f43f5e" fillOpacity={0.04} />
@@ -2515,119 +2477,210 @@ export default function IntradayTerminal() {
                               <text x={padding.left + 4} y={82} fill="#10b981" fontSize="8" fontFamily="monospace" fontWeight="bold">OS 30</text>
 
                               <text x={chartWidth - padding.right - 10} y={16} fill="#94a3b8" fontSize="8" fontFamily="monospace" textAnchor="end">
-                                RSI (14): <tspan fill={activeRsi >= 70 ? '#f43f5e' : activeRsi <= 30 ? '#10b981' : '#38bdf8'} fontWeight="bold">{activeRsi.toFixed(1)}</tspan>
+                                RSI (14): <tspan fill={activeRsi >= 70 ? '#f43f5e' : activeRsi <= 30 ? '#10b981' : '#38bdf8'} fontWeight="bold">{Number(activeRsi).toFixed(1)}</tspan>
                                 {activeRsi >= 70 ? ' (Overbought)' : activeRsi <= 30 ? ' (Oversold)' : ' (Neutral)'}
                               </text>
-                              <path
-                                d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${100 - ((c.rsi ?? 50))}`, '')}
-                                fill="none" stroke="#38bdf8" strokeWidth="1.8"
-                              />
+
+                              {rsiPoints && (
+                                <polyline
+                                  points={rsiPoints}
+                                  fill="none"
+                                  stroke="#38bdf8"
+                                  strokeWidth="1.5"
+                                />
+                              )}
                             </>
                           );
                         })()}
                       </svg>
                     )}
 
-                    {activeSubChart === 'macd' && (
+                    {/* 3. CVD (Cumulative Volume Delta) */}
+                    {activeSubChart === 'cvd' && (
                       <svg viewBox={`0 0 ${chartWidth} 100`} className="w-full h-full cursor-crosshair select-none touch-none" onTouchStart={handleSubChartTouch} onTouchMove={handleSubChartTouch} onTouchEnd={handleChartTouchEnd} style={{ touchAction: "none" }}>
                         {(() => {
-                          const histVals = candles.map(c => c.macd_histogram || 0);
-                          const macdLine = candles.map(c => c.macd || 0);
-                          const signalLine = candles.map(c => c.macd_signal || 0);
-                          const allVals = [...histVals, ...macdLine, ...signalLine];
-                          const minV = Math.min(...allVals, 0);
-                          const maxV = Math.max(...allVals, 0);
-                          const range = (maxV - minV) || 0.001;
-                          const norm = (v) => 90 - ((v - minV) / range) * 80;
-                          const zeroY = Math.max(10, Math.min(90, norm(0)));
+                          const deltas = candles.map(c => c.cum_delta || 0);
+                          const maxDelta = Math.max(...deltas.map(Math.abs), 1);
+                          const zeroY = 50;
                           const lastCandle = candles[candles.length - 1];
                           const activeCandle = hoveredCandle || lastCandle;
+                          const curDelta = activeCandle?.cum_delta || 0;
+
                           return (
                             <>
-                              <text x={padding.left + 4} y={14} fill="#94a3b8" fontSize="8" fontFamily="monospace" fontWeight="bold">
-                                MACD: <tspan fill="#38bdf8">{(activeCandle?.macd || 0).toFixed(2)}</tspan> | Sig: <tspan fill="#f59e0b">{(activeCandle?.macd_signal || 0).toFixed(2)}</tspan> | Hist: <tspan fill={(activeCandle?.macd_histogram || 0) >= 0 ? '#10b981' : '#f43f5e'}>{(activeCandle?.macd_histogram || 0).toFixed(2)}</tspan>
+                              <line x1={padding.left} y1={zeroY} x2={chartWidth - padding.right} y2={zeroY} stroke="#475569" strokeDasharray="2 2" />
+                              <text x={padding.left + 4} y={16} fill="#94a3b8" fontSize="8" fontFamily="monospace">Cumulative Volume Delta</text>
+                              <text x={chartWidth - padding.right - 10} y={16} fill="#94a3b8" fontSize="8" fontFamily="monospace" textAnchor="end">
+                                Delta: <tspan fill={curDelta >= 0 ? '#10b981' : '#f43f5e'} fontWeight="bold">{formatIndianVolume(curDelta)}</tspan>
                               </text>
-                              <line x1={padding.left} y1={zeroY} x2={chartWidth - padding.right} y2={zeroY} stroke="#64748b" strokeOpacity={0.5} strokeDasharray="2 2" />
                               {candles.map((c, i) => {
-                                const h = c.macd_histogram || 0;
-                                const prevH = i > 0 ? (candles[i-1].macd_histogram || 0) : 0;
-                                const isPos = h >= 0;
-                                const isGrowing = isPos ? h >= prevH : h <= prevH;
-                                const barColor = isPos ? (isGrowing ? '#10b981' : '#34d399') : (isGrowing ? '#f43f5e' : '#fb7185');
-                                const y1 = norm(h);
-                                const y2 = zeroY;
+                                const d = c.cum_delta || 0;
+                                const h = (Math.abs(d) / maxDelta) * 40;
+                                const isPos = d >= 0;
+                                const y = isPos ? zeroY - h : zeroY;
                                 return (
                                   <rect
                                     key={i}
                                     x={xScale(i) - candleWidth / 2}
-                                    y={Math.min(y1, y2)}
+                                    y={y}
                                     width={candleWidth}
-                                    height={Math.max(Math.abs(y1 - y2), 0.5)}
-                                    fill={barColor}
-                                    fillOpacity={0.8}
+                                    height={Math.max(h, 1)}
+                                    fill={isPos ? '#10b981' : '#f43f5e'}
+                                    fillOpacity={0.7}
                                     rx={0.5}
                                   />
                                 );
                               })}
-                              <path
-                                d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${norm(c.macd || 0)}`, '')}
-                                fill="none" stroke="#38bdf8" strokeWidth="1.6"
-                              />
-                              <path
-                                d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${norm(c.macd_signal || 0)}`, '')}
-                                fill="none" stroke="#f59e0b" strokeWidth="1.2" strokeDasharray="3 2"
-                              />
                             </>
                           );
                         })()}
                       </svg>
                     )}
 
-                    {activeSubChart === 'cvd' && (
+                    {/* 4. MACD (12, 26, 9) */}
+                    {activeSubChart === 'macd' && (
                       <svg viewBox={`0 0 ${chartWidth} 100`} className="w-full h-full cursor-crosshair select-none touch-none" onTouchStart={handleSubChartTouch} onTouchMove={handleSubChartTouch} onTouchEnd={handleChartTouchEnd} style={{ touchAction: "none" }}>
                         {(() => {
-                          const cvdVals = candles.map(c => c.cum_delta || 0);
-                          const minCvd = Math.min(...cvdVals, 0);
-                          const maxCvd = Math.max(...cvdVals, 1);
-                          const cvdRange = (maxCvd - minCvd) || 1;
-                          const zeroY = Math.max(10, Math.min(90, 90 - ((0 - minCvd) / cvdRange) * 80));
+                          const maxHist = Math.max(
+                            ...candles.map(c => Math.max(
+                              Math.abs(c.macd_histogram || 0),
+                              Math.abs(c.macd || 0),
+                              Math.abs(c.macd_signal || 0)
+                            )),
+                            0.1
+                          );
+                          const zeroY = 50;
+                          const macdY = (v) => zeroY - (v / maxHist) * 40;
                           const lastCandle = candles[candles.length - 1];
                           const activeCandle = hoveredCandle || lastCandle;
+                          const mVal = activeCandle?.macd ?? 0;
+                          const sVal = activeCandle?.macd_signal ?? 0;
+                          const hVal = activeCandle?.macd_histogram ?? 0;
+
+                          const macdLinePoints = candles.map((c, i) => (typeof c.macd === 'number' && !isNaN(c.macd)) ? `${xScale(i)},${macdY(c.macd)}` : null).filter(Boolean).join(' ');
+                          const sigLinePoints = candles.map((c, i) => (typeof c.macd_signal === 'number' && !isNaN(c.macd_signal)) ? `${xScale(i)},${macdY(c.macd_signal)}` : null).filter(Boolean).join(' ');
+
                           return (
                             <>
-                              <text x={padding.left + 4} y={14} fill="#94a3b8" fontSize="8" fontFamily="monospace" fontWeight="bold">
-                                Cumulative Volume Delta: <tspan fill={(activeCandle?.cum_delta || 0) >= 0 ? '#eab308' : '#f43f5e'} fontWeight="bold">{(activeCandle?.cum_delta || 0) >= 0 ? '+' : ''}{(activeCandle?.cum_delta || 0).toLocaleString()} shares</tspan>
+                              <line x1={padding.left} y1={zeroY} x2={chartWidth - padding.right} y2={zeroY} stroke="#475569" strokeDasharray="2 2" />
+                              <text x={padding.left + 4} y={16} fill="#94a3b8" fontSize="8" fontFamily="monospace">MACD (12,26,9)</text>
+                              <text x={chartWidth - padding.right - 10} y={16} fill="#94a3b8" fontSize="8" fontFamily="monospace" textAnchor="end">
+                                MACD: <tspan fill="#38bdf8" fontWeight="bold">{Number(mVal).toFixed(2)}</tspan> | Sig: <tspan fill="#f59e0b" fontWeight="bold">{Number(sVal).toFixed(2)}</tspan> | Hist: <tspan fill={hVal >= 0 ? '#10b981' : '#f43f5e'} fontWeight="bold">{Number(hVal).toFixed(2)}</tspan>
                               </text>
-                              <line x1={padding.left} y1={zeroY} x2={chartWidth - padding.right} y2={zeroY} stroke="#64748b" strokeOpacity={0.5} strokeDasharray="2 2" />
-                              <path
-                                d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${90 - (((c.cum_delta || 0) - minCvd) / cvdRange) * 80}`, '')}
-                                fill="none" stroke="#eab308" strokeWidth="2"
-                              />
+                              {candles.map((c, i) => {
+                                const hist = c.macd_histogram || 0;
+                                const barH = (Math.abs(hist) / maxHist) * 40;
+                                const isPos = hist >= 0;
+                                const y = isPos ? zeroY - barH : zeroY;
+                                return (
+                                  <rect
+                                    key={i}
+                                    x={xScale(i) - candleWidth / 2}
+                                    y={y}
+                                    width={candleWidth}
+                                    height={Math.max(barH, 1)}
+                                    fill={isPos ? '#10b981' : '#f43f5e'}
+                                    fillOpacity={0.65}
+                                  />
+                                );
+                              })}
+                              {macdLinePoints && (
+                                <polyline
+                                  points={macdLinePoints}
+                                  fill="none"
+                                  stroke="#38bdf8"
+                                  strokeWidth="1.4"
+                                />
+                              )}
+                              {sigLinePoints && (
+                                <polyline
+                                  points={sigLinePoints}
+                                  fill="none"
+                                  stroke="#f59e0b"
+                                  strokeWidth="1.2"
+                                  strokeDasharray="2 2"
+                                />
+                              )}
                             </>
                           );
                         })()}
                       </svg>
                     )}
 
+                    {/* 5. Stochastic (14, 3, 3) */}
+                    {activeSubChart === 'stoch' && (
+                      <svg viewBox={`0 0 ${chartWidth} 100`} className="w-full h-full cursor-crosshair select-none touch-none" onTouchStart={handleSubChartTouch} onTouchMove={handleSubChartTouch} onTouchEnd={handleChartTouchEnd} style={{ touchAction: "none" }}>
+                        {(() => {
+                          const lastCandle = candles[candles.length - 1];
+                          const activeCandle = hoveredCandle || lastCandle;
+                          const kVal = activeCandle?.stoch_k ?? 50;
+                          const dVal = activeCandle?.stoch_d ?? 50;
+
+                          const stochKPoints = candles.map((c, i) => (typeof c.stoch_k === 'number' && !isNaN(c.stoch_k)) ? `${xScale(i)},${Math.max(4, Math.min(96, 100 - (c.stoch_k / 100) * 100))}` : null).filter(Boolean).join(' ');
+                          const stochDPoints = candles.map((c, i) => (typeof c.stoch_d === 'number' && !isNaN(c.stoch_d)) ? `${xScale(i)},${Math.max(4, Math.min(96, 100 - (c.stoch_d / 100) * 100))}` : null).filter(Boolean).join(' ');
+
+                          return (
+                            <>
+                              <rect x={padding.left} y={0} width={chartWidth - padding.left - padding.right} height={20} fill="#f43f5e" fillOpacity={0.04} />
+                              <line x1={padding.left} y1={20} x2={chartWidth - padding.right} y2={20} stroke="#f43f5e" strokeDasharray="3 3" strokeOpacity={0.6} />
+                              <text x={padding.left + 4} y={16} fill="#f43f5e" fontSize="8" fontFamily="monospace" fontWeight="bold">OB 80</text>
+                              <rect x={padding.left} y={80} width={chartWidth - padding.left - padding.right} height={20} fill="#10b981" fillOpacity={0.04} />
+                              <line x1={padding.left} y1={80} x2={chartWidth - padding.right} y2={80} stroke="#10b981" strokeDasharray="3 3" strokeOpacity={0.6} />
+                              <text x={padding.left + 4} y={92} fill="#10b981" fontSize="8" fontFamily="monospace" fontWeight="bold">OS 20</text>
+
+                              <text x={chartWidth - padding.right - 10} y={16} fill="#94a3b8" fontSize="8" fontFamily="monospace" textAnchor="end">
+                                %K: <tspan fill="#22d3ee" fontWeight="bold">{Number(kVal).toFixed(1)}</tspan> | %D: <tspan fill="#f59e0b" fontWeight="bold">{Number(dVal).toFixed(1)}</tspan>
+                              </text>
+
+                              {stochKPoints && (
+                                <polyline
+                                  points={stochKPoints}
+                                  fill="none"
+                                  stroke="#22d3ee"
+                                  strokeWidth="1.4"
+                                />
+                              )}
+                              {stochDPoints && (
+                                <polyline
+                                  points={stochDPoints}
+                                  fill="none"
+                                  stroke="#f59e0b"
+                                  strokeWidth="1.2"
+                                  strokeDasharray="3 2"
+                                />
+                              )}
+                            </>
+                          );
+                        })()}
+                      </svg>
+                    )}
+
+                    {/* 6. ATR (14) Volatility */}
                     {activeSubChart === 'atr' && (
                       <svg viewBox={`0 0 ${chartWidth} 100`} className="w-full h-full cursor-crosshair select-none touch-none" onTouchStart={handleSubChartTouch} onTouchMove={handleSubChartTouch} onTouchEnd={handleChartTouchEnd} style={{ touchAction: "none" }}>
                         {(() => {
-                          const atrVals = candles.map(c => c.atr || 0).filter(v => v > 0);
-                          const minAtr = atrVals.length ? Math.min(...atrVals) * 0.85 : 0;
-                          const maxAtr = atrVals.length ? Math.max(...atrVals) * 1.15 : 1;
-                          const atrRange = (maxAtr - minAtr) || 1;
+                          const atrs = candles.map(c => c.atr || 0);
+                          const maxAtr = Math.max(...atrs, 1);
                           const lastCandle = candles[candles.length - 1];
                           const activeCandle = hoveredCandle || lastCandle;
                           const currentAtr = activeCandle?.atr || data?.atr || 0;
+                          const atrPoints = candles.map((c, i) => (c.atr > 0 && !isNaN(c.atr)) ? `${xScale(i)},${Math.max(8, Math.min(96, 100 - (c.atr / maxAtr) * 85))}` : null).filter(Boolean).join(' ');
+
                           return (
                             <>
-                              <text x={padding.left + 4} y={14} fill="#94a3b8" fontSize="8" fontFamily="monospace" fontWeight="bold">
-                                ATR (14): <tspan fill="#f59e0b" fontWeight="bold">{currSym}{currentAtr}</tspan> | Dynamic 1.5× Stop: ±{currSym}{(currentAtr * 1.5).toFixed(2)}
+                              <text x={padding.left + 4} y={16} fill="#94a3b8" fontSize="8" fontFamily="monospace">
+                                ATR(14) Volatility:{' '}
+                                <tspan fill="#f59e0b" fontWeight="bold">{currSym}{Number(currentAtr).toFixed(2)}</tspan>{' '}
+                                | Trailing Stop (1.5x): {currSym}{(Number(currentAtr) * 1.5).toFixed(2)}
                               </text>
-                              <path
-                                d={candles.reduce((acc, c, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${xScale(i)} ${90 - (((c.atr || 0) - minAtr) / atrRange) * 70}`, '')}
-                                fill="none" stroke="#f59e0b" strokeWidth="2"
-                              />
+                              {atrPoints && (
+                                <polyline
+                                  points={atrPoints}
+                                  fill="none"
+                                  stroke="#f59e0b"
+                                  strokeWidth="1.6"
+                                />
+                              )}
                             </>
                           );
                         })()}
@@ -2637,7 +2690,7 @@ export default function IntradayTerminal() {
                 </div>
               </div>
 
-              {/* ── ACTIONABLE INTRADAY BATTLE PLAN CARD (Right beneath Chart) ── */}
+              {/* ── ACTIONABLE INTRADAY BATTLE PLAN CARD ── */}
               {data?.battle_plan?.entry_price && (
                 <div className="bg-[#0b0f17]/90 border border-white/[0.08] rounded-2xl p-4 sm:p-5 backdrop-blur-md shadow-xl space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/[0.06]">
@@ -2668,6 +2721,18 @@ export default function IntradayTerminal() {
                       </button>
 
                       <button
+                        onClick={() => setShowBracket(prev => !prev)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 shadow-sm border ${
+                          showBracket
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        <Crosshair className="w-3.5 h-3.5" />
+                        <span>{showBracket ? 'Bracket On' : 'Plot on Chart'}</span>
+                      </button>
+
+                      <button
                         onClick={() => {
                           setCalcEntry(data.battle_plan.entry_price?.toString() || '');
                           setCalcStop(data.battle_plan.stop_loss?.toString() || '');
@@ -2689,7 +2754,7 @@ export default function IntradayTerminal() {
                         <span className="text-[10px] text-cyan-400 font-bold font-sans uppercase tracking-wider">ENTRY TRIGGER</span>
                         <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
                       </div>
-                      <span className="text-lg font-bold text-white block mt-1 tabular-nums">{currSym}{data.battle_plan.entry_price}</span>
+                      <span className="text-lg font-bold text-white block mt-1 tabular-nums">{currSym}{Number(data.battle_plan.entry_price).toFixed(2)}</span>
                       <p className="text-[10px] text-slate-400 mt-0.5 font-sans truncate">{data.battle_plan.trigger_rule}</p>
                     </div>
 
@@ -2699,8 +2764,8 @@ export default function IntradayTerminal() {
                         <span className="text-[10px] text-rose-400 font-bold font-sans uppercase tracking-wider">HARD STOP</span>
                         <span className="w-2 h-2 rounded-full bg-rose-400" />
                       </div>
-                      <span className="text-lg font-bold text-rose-400 block mt-1 tabular-nums">{currSym}{data.battle_plan.stop_loss}</span>
-                      <p className="text-[10px] text-slate-400 mt-0.5 font-sans">Risk: {currSym}{data.battle_plan.risk_per_share}/sh</p>
+                      <span className="text-lg font-bold text-rose-400 block mt-1 tabular-nums">{currSym}{Number(data.battle_plan.stop_loss).toFixed(2)}</span>
+                      <p className="text-[10px] text-slate-400 mt-0.5 font-sans">Risk: {currSym}{Number(data.battle_plan.risk_per_share || 0).toFixed(2)}/sh</p>
                     </div>
 
                     {/* Target 1 */}
@@ -2709,8 +2774,8 @@ export default function IntradayTerminal() {
                         <span className="text-[10px] text-emerald-400 font-bold font-sans uppercase tracking-wider">TARGET 1 (1.5R)</span>
                         <span className="w-2 h-2 rounded-full bg-emerald-400" />
                       </div>
-                      <span className="text-lg font-bold text-emerald-400 block mt-1 tabular-nums">{currSym}{data.battle_plan.target_1}</span>
-                      <p className="text-[10px] text-slate-400 mt-0.5 font-sans">Scale out 50% & trail</p>
+                      <span className="text-lg font-bold text-emerald-400 block mt-1 tabular-nums">{currSym}{Number(data.battle_plan.target_1).toFixed(2)}</span>
+                      <p className="text-[10px] text-slate-400 mt-0.5 font-sans">Scale out 50% &amp; trail</p>
                     </div>
 
                     {/* Target 2 */}
@@ -2719,21 +2784,21 @@ export default function IntradayTerminal() {
                         <span className="text-[10px] text-purple-400 font-bold font-sans uppercase tracking-wider">TARGET 2 (2.5R)</span>
                         <span className="w-2 h-2 rounded-full bg-purple-400" />
                       </div>
-                      <span className="text-lg font-bold text-purple-300 block mt-1 tabular-nums">{currSym}{data.battle_plan.target_2}</span>
+                      <span className="text-lg font-bold text-purple-300 block mt-1 tabular-nums">{currSym}{Number(data.battle_plan.target_2).toFixed(2)}</span>
                       <p className="text-[10px] text-slate-400 mt-0.5 font-sans">Full runner target</p>
                     </div>
                   </div>
 
                   {/* R:R Roadmap Strip */}
                   <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-[11px] font-mono text-slate-400">
-                    <span className="text-rose-400 font-semibold">🛑 Stop: {currSym}{data.battle_plan.stop_loss}</span>
+                    <span className="text-rose-400 font-semibold">🛑 Stop: {currSym}{Number(data.battle_plan.stop_loss).toFixed(2)}</span>
                     <div className="flex-1 mx-3 h-1.5 bg-slate-800 rounded-full overflow-hidden flex">
                       <div className="w-1/4 bg-rose-500/60" />
                       <div className="w-2/4 bg-emerald-500/60" />
                       <div className="w-1/4 bg-purple-500/60" />
                     </div>
                     <span className="text-purple-300 font-semibold">⚖️ {data.battle_plan.rr_ratio || '1:2.0'}</span>
-                    <span className="text-emerald-400 font-semibold ml-3">🎯 T2: {currSym}{data.battle_plan.target_2}</span>
+                    <span className="text-emerald-400 font-semibold ml-3">🎯 T2: {currSym}{Number(data.battle_plan.target_2).toFixed(2)}</span>
                   </div>
                 </div>
               )}
@@ -2748,60 +2813,79 @@ export default function IntradayTerminal() {
                       </div>
                       <div>
                         <h4 className="text-xs sm:text-sm font-bold text-white">Execution Scratchpad &amp; Journal</h4>
-                        <p className="text-[10px] text-slate-400">Notes for {ticker} (persisted locally)</p>
+                        <p className="text-[11px] text-slate-400">Saved per ticker in your local browser storage</p>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2">
-                      {notesSaved && (
-                        <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-1 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                          <CheckCircle2 className="w-3 h-3" /> Saved
-                        </span>
-                      )}
                       <button
                         onClick={addTimestampToNotes}
-                        className="px-2.5 py-1 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 flex items-center gap-1 transition"
+                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-mono transition"
+                        title="Insert current session timestamp"
                       >
-                        <Clock className="w-3 h-3 text-cyan-400" />
-                        <span>+ Time</span>
+                        + Timestamp
                       </button>
+
                       <button
                         onClick={() => {
-                          navigator.clipboard?.writeText(notes || '');
+                          navigator.clipboard.writeText(notes);
                           setNotesCopied(true);
                           setTimeout(() => setNotesCopied(false), 2000);
                         }}
-                        className="px-2.5 py-1 text-xs font-semibold rounded-lg border bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700 transition"
+                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs transition flex items-center gap-1"
                       >
-                        {notesCopied ? 'Copied ✓' : 'Copy'}
+                        {notesCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        <span>{notesCopied ? 'Copied' : 'Copy'}</span>
                       </button>
-                      <button
-                        onClick={() => {
-                          setNotes('');
-                          try { localStorage.removeItem('stockiq_intraday_notes_' + ticker); } catch (_) {}
-                        }}
-                        className="p-1.5 text-slate-500 hover:text-rose-400 transition"
-                        title="Clear notes"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+
+                      {clearNotesConfirm ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => {
+                              setNotes('');
+                              if (typeof window !== 'undefined') localStorage.removeItem('stockiq_intraday_notes_' + ticker);
+                              setClearNotesConfirm(false);
+                            }}
+                            className="px-2 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            onClick={() => setClearNotesConfirm(false)}
+                            className="px-2 py-1 bg-slate-800 text-slate-400 rounded-lg text-xs"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setClearNotesConfirm(true)}
+                          className="p-1 text-slate-500 hover:text-rose-400 transition"
+                          title="Clear scratchpad"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   {/* Discipline Chips */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-mono">
+                    <span className="text-slate-500 font-sans">Quick Tags:</span>
                     {[
-                      { tag: '📌 [VWAP Retest]', color: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20' },
-                      { tag: '🛑 [Stop Violation Risk]', color: 'text-rose-400 bg-rose-500/10 border-rose-500/20' },
-                      { tag: '🎯 [Target Achieved]', color: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' },
-                      { tag: '⚡ [MIS Square-Off]', color: 'text-purple-400 bg-purple-500/10 border-purple-500/20' },
-                    ].map(chip => (
+                      '#WaitedForCandleClose',
+                      '#FollowedRR1:2',
+                      '#RiskCapped1%',
+                      '#NoRevengeTrade',
+                      '#VWAPConfirmed',
+                      '#TrailedStopAtT1'
+                    ].map(tag => (
                       <button
-                        key={chip.tag}
-                        onClick={() => addTemplateTag(chip.tag)}
-                        className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono transition hover:scale-105 ${chip.color}`}
+                        key={tag}
+                        onClick={() => addTemplateTag(tag)}
+                        className="px-2 py-0.5 rounded-md bg-slate-900 border border-white/[0.06] text-amber-300 hover:bg-amber-500/15 transition"
                       >
-                        {chip.tag}
+                        {tag}
                       </button>
                     ))}
                   </div>
@@ -2809,9 +2893,15 @@ export default function IntradayTerminal() {
                   <textarea
                     value={notes}
                     onChange={handleNotesChange}
-                    placeholder={`Trade thesis, entry logic & mental stop notes for ${ticker}...`}
-                    className="w-full h-24 bg-[#070a10] border border-white/[0.08] rounded-xl p-3 text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-amber-500/60 shadow-inner resize-y leading-relaxed"
+                    rows={4}
+                    placeholder="Document your setup thesis, execution triggers, emotional state, or discipline tags..."
+                    className="w-full bg-[#070a10] border border-white/[0.08] focus:border-amber-500/50 rounded-xl p-3 text-xs sm:text-sm font-mono text-white placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-amber-500/50 transition resize-none leading-relaxed"
                   />
+
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono">
+                    <span>{notes.length} characters</span>
+                    <span>{notesSaved ? <span className="text-emerald-400 font-semibold">Auto-saved to disk</span> : 'Saved locally'}</span>
+                  </div>
                 </div>
               )}
             </div>
@@ -2845,9 +2935,10 @@ export default function IntradayTerminal() {
                   ))}
                 </div>
 
-                {/* Tab 1: Pivots & CPR */}
+                {/* Tab 1: Pivots, CPR & Confluence */}
                 {sidebarTab === 'pivots' && (
                   <div className="pt-3 space-y-3">
+                    {/* CPR Card */}
                     {data?.pivots?.cpr && (
                       <div className="p-3 rounded-xl bg-[#070a10] border border-indigo-500/30 space-y-2">
                         <div className="flex items-center justify-between">
@@ -2868,215 +2959,181 @@ export default function IntradayTerminal() {
 
                         <div className="grid grid-cols-3 gap-2 text-center font-mono text-xs tabular-nums">
                           <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
-                            <span className="text-[9px] text-slate-400 block uppercase font-bold">TC</span>
-                            <span className="font-bold text-indigo-300 mt-0.5 block">{currSym}{data.pivots.cpr.tc}</span>
+                            <span className="text-[9px] text-slate-500 uppercase block font-bold">TC (Top)</span>
+                            <span className="text-slate-200 font-bold">{currSym}{Number(data.pivots.cpr.top || data.pivots.cpr.tc).toFixed(2)}</span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-indigo-950/40 border border-indigo-500/40">
+                            <span className="text-[9px] text-indigo-400 uppercase block font-bold">Pivot (P)</span>
+                            <span className="text-indigo-200 font-black">{currSym}{Number(data.pivots.cpr.pivot).toFixed(2)}</span>
                           </div>
                           <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
-                            <span className="text-[9px] text-slate-400 block uppercase font-bold">Pivot</span>
-                            <span className="font-bold text-white mt-0.5 block">{currSym}{data.pivots.cpr.pivot}</span>
-                          </div>
-                          <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
-                            <span className="text-[9px] text-slate-400 block uppercase font-bold">BC</span>
-                            <span className="font-bold text-purple-300 mt-0.5 block">{currSym}{data.pivots.cpr.bc}</span>
+                            <span className="text-[9px] text-slate-500 uppercase block font-bold">BC (Bottom)</span>
+                            <span className="text-slate-200 font-bold">{currSym}{Number(data.pivots.cpr.bottom || data.pivots.cpr.bc).toFixed(2)}</span>
                           </div>
                         </div>
 
-                        <p className="text-[11px] text-slate-300 leading-snug bg-slate-950/60 p-2 rounded-lg border border-slate-800/60">
-                          💡 {data.pivots.cpr.description}
+                        <p className="text-[11px] text-slate-400 leading-snug font-sans">
+                          {data.pivots.cpr.description}
                         </p>
                       </div>
                     )}
 
-                    {data?.pivots?.camarilla && (
-                      <div className="space-y-1.5 text-xs font-mono tabular-nums">
-                        {/* H4 Breakout */}
-                        <div className="flex items-center justify-between p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
-                          <span className="font-bold text-emerald-400">H4 Breakout Target</span>
-                          <span className="font-bold text-white">{currSym}{data.pivots.camarilla.h4}</span>
-                        </div>
-                        {/* H3 Resistance */}
-                        <div className="flex items-center justify-between p-2 rounded-xl bg-rose-500/10 border border-rose-500/25">
-                          <span className="font-bold text-rose-400">H3 Short Resistance</span>
-                          <span className="font-bold text-white">{currSym}{data.pivots.camarilla.h3}</span>
-                        </div>
-                        {/* Floor Pivot */}
-                        <div className="flex items-center justify-between p-2 rounded-xl bg-[#070a10] border border-white/[0.08]">
-                          <span className="font-bold text-slate-300">Central Floor Pivot (P)</span>
-                          <span className="font-bold text-cyan-300">{currSym}{data.pivots.floor.p}</span>
-                        </div>
-                        {/* L3 Support */}
-                        <div className="flex items-center justify-between p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
-                          <span className="font-bold text-emerald-400">L3 Long Support</span>
-                          <span className="font-bold text-white">{currSym}{data.pivots.camarilla.l3}</span>
-                        </div>
-                        {/* L4 Breakdown */}
-                        <div className="flex items-center justify-between p-2 rounded-xl bg-rose-500/10 border border-rose-500/25">
-                          <span className="font-bold text-rose-400">L4 Breakdown Target</span>
-                          <span className="font-bold text-white">{currSym}{data.pivots.camarilla.l4}</span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Tab: Quant Signals Audit */}
-                {sidebarTab === 'signals' && (
-                  <div className="pt-3 space-y-3">
-                    {/* Top Quant Bias Overview Card */}
-                    <div className="p-3 rounded-xl bg-[#070a10] border border-white/[0.08] space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] text-slate-400 uppercase font-mono font-bold tracking-wider">
-                          Composite Quant Bias
-                        </span>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border uppercase ${
-                          String(data.signals?.overall_bias || '').toUpperCase().includes('BUY')
-                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                            : String(data.signals?.overall_bias || '').toUpperCase().includes('SELL')
-                            ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                            : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        }`}>
-                          {data.signals?.overall_bias || 'NEUTRAL'}
-                        </span>
-                      </div>
-
-                      <div className="flex items-baseline justify-between">
-                        <div className="flex items-baseline gap-1">
-                          <span className={`text-2xl font-black font-mono tabular-nums ${
-                            (data.signals?.quant_score || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}>
-                            {(data.signals?.quant_score || 0) >= 0 ? '+' : ''}{data.signals?.quant_score || 0}
+                    {/* Institutional Confluence Clusters */}
+                    {data?.pivots?.confluence_clusters?.length > 0 && (
+                      <div className="p-3 rounded-xl bg-[#070a10] border border-purple-500/30 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-purple-300 flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-purple-400" />
+                            Level Confluence Clusters
                           </span>
-                          <span className="text-xs text-slate-500 font-mono">/ 100</span>
+                          <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40">
+                            {data.pivots.confluence_clusters.length} ZONES
+                          </span>
                         </div>
-                        <div className="text-right text-[11px] font-mono">
-                          <span className="text-slate-400">Regime: </span>
-                          <span className="text-cyan-300 font-bold">{data.signals?.risk_regime || 'Equilibrium'}</span>
-                        </div>
-                      </div>
-
-                      {/* Visual Score Bar */}
-                      <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden flex border border-slate-800">
-                        {(() => {
-                          const score = data.signals?.quant_score || 0;
-                          const norm = Math.max(0, Math.min(100, (score + 100) / 2));
-                          return (
-                            <div
-                              className={`h-full transition-all duration-500 ${
-                                score >= 20 ? 'bg-emerald-400' : score <= -20 ? 'bg-rose-500' : 'bg-amber-400'
-                              }`}
-                              style={{ width: `${norm}%` }}
-                            />
-                          );
-                        })()}
-                      </div>
-
-                      {/* Extension state note */}
-                      {data.signals?.extension_desc && (
-                        <p className="text-[11px] text-slate-300 leading-snug bg-slate-950/60 p-2 rounded-lg border border-slate-800/60 font-mono">
-                          💡 {data.signals.extension_desc}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Factor-by-Factor Validations Checklist */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between px-1 text-[10px] text-slate-400 uppercase font-mono font-bold">
-                        <span>Institutional Checklist</span>
-                        <span>{data.signals?.checklist?.filter(c => c.status === 'BULLISH').length || 0} Bull · {data.signals?.checklist?.filter(c => c.status === 'BEARISH').length || 0} Bear</span>
-                      </div>
-
-                      {data.signals?.checklist && data.signals.checklist.length > 0 ? (
-                        data.signals.checklist.map((item, idx) => (
-                          <div
-                            key={idx}
-                            className={`p-2.5 rounded-xl border transition-all text-xs font-mono ${
-                              item.status === 'BULLISH'
-                                ? 'bg-emerald-950/20 border-emerald-500/25'
-                                : item.status === 'BEARISH'
-                                ? 'bg-rose-950/20 border-rose-500/25'
-                                : 'bg-[#070a10] border-white/[0.08]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between mb-1">
-                              <div className="flex items-center gap-1.5 font-bold">
-                                {item.status === 'BULLISH' ? (
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                                ) : item.status === 'BEARISH' ? (
-                                  <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                                ) : (
-                                  <MinusCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                                )}
-                                <span className={
-                                  item.status === 'BULLISH' ? 'text-emerald-300' :
-                                  item.status === 'BEARISH' ? 'text-rose-300' : 'text-slate-300'
-                                }>
-                                  {item.factor}
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1 scrollbar-thin">
+                          {data.pivots.confluence_clusters.slice(0, 4).map((c, idx) => (
+                            <div key={idx} className="p-2 rounded-lg bg-slate-950 border border-white/[0.06] flex items-center justify-between text-xs font-mono">
+                              <div>
+                                <span className="font-bold text-white block">{c.label}</span>
+                                <span className={`text-[9px] font-bold ${c.zone_type.includes('RESISTANCE') ? 'text-rose-400' : 'text-emerald-400'}`}>
+                                  {c.zone_type}
                                 </span>
                               </div>
-                              <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded uppercase border ${
-                                item.status === 'BULLISH'
-                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                                  : item.status === 'BEARISH'
-                                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                                  : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                              }`}>
-                                {item.status}
+                              <span className="font-bold text-cyan-300 tabular-nums">
+                                {currSym}{c.avg_price}
                               </span>
                             </div>
-                            <p className="text-[11px] text-slate-400 leading-snug pl-5 font-sans">
-                              {item.desc}
-                            </p>
-                          </div>
-                        ))
-                      ) : (
-                        <div className="p-4 text-center text-xs text-slate-500 bg-[#070a10] rounded-xl border border-white/[0.06]">
-                          Signals checklist evaluating session rules...
+                          ))}
                         </div>
-                      )}
+                      </div>
+                    )}
+
+                    {/* Camarilla Equation Levels */}
+                    {data?.pivots?.camarilla && (
+                      <div className="p-3 rounded-xl bg-[#070a10] border border-white/[0.08] space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-white uppercase tracking-wider">Camarilla Equation</span>
+                          <span className="text-[10px] text-slate-500 font-mono">Mean-Reversion Model</span>
+                        </div>
+                        <div className="space-y-1 font-mono text-xs tabular-nums">
+                          <div className="flex items-center justify-between p-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-300">
+                            <span>H4 (Long Breakout)</span>
+                            <span className="font-bold">{currSym}{Number(data.pivots.camarilla.h4).toFixed(2)}</span>
+                          </div>
+                          <div className="flex items-center justify-between p-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-300">
+                            <span>H3 (Short Reversal)</span>
+                            <span className="font-bold">{currSym}{Number(data.pivots.camarilla.h3).toFixed(2)}</span>
+                          </div>
+                          <div className="flex items-center justify-between p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300">
+                            <span>Floor Pivot (P)</span>
+                            <span className="font-bold">{currSym}{Number(data.pivots.floor?.p || data.pivots.cpr?.pivot || 0).toFixed(2)}</span>
+                          </div>
+                          <div className="flex items-center justify-between p-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300">
+                            <span>L3 (Long Reversal)</span>
+                            <span className="font-bold">{currSym}{Number(data.pivots.camarilla.l3).toFixed(2)}</span>
+                          </div>
+                          <div className="flex items-center justify-between p-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-cyan-300">
+                            <span>L4 (Short Breakdown)</span>
+                            <span className="font-bold">{currSym}{Number(data.pivots.camarilla.l4).toFixed(2)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Tab 2: Quant Checklist */}
+                {sidebarTab === 'signals' && (
+                  <div className="pt-3 space-y-3">
+                    <div className="p-3 bg-[#070a10] rounded-xl border border-white/[0.08] space-y-2">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="text-slate-400">Total Score:</span>
+                        <span className={`font-black text-sm ${(data?.signals?.quant_score || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {(data?.signals?.quant_score || 0) >= 0 ? '+' : ''}{data?.signals?.quant_score || 0} / 100
+                        </span>
+                      </div>
+                      <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-800">
+                        <div
+                          className={`h-full transition-all duration-500 ${(data?.signals?.quant_score || 0) >= 0 ? 'bg-emerald-400' : 'bg-rose-400'}`}
+                          style={{ width: `${Math.min(100, Math.abs(data?.signals?.quant_score || 0))}%` }}
+                        />
+                      </div>
+                      <p className="text-[11px] text-slate-400 font-sans">
+                        {data?.signals?.extension_desc || 'Price is within expected standard volatility boundaries.'}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {data?.signals?.checklist?.map((item, idx) => {
+                        const isBull = item.status === 'BULLISH';
+                        const isBear = item.status === 'BEARISH';
+                        return (
+                          <div key={idx} className="p-2 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-start gap-2.5">
+                            <div className="mt-0.5">
+                              {isBull ? <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" /> :
+                               isBear ? <XCircle className="w-4 h-4 text-rose-400 shrink-0" /> :
+                               <MinusCircle className="w-4 h-4 text-amber-400 shrink-0" />}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-xs text-white truncate">{item.factor}</span>
+                                <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded border font-mono ${
+                                  isBull ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' :
+                                  isBear ? 'bg-rose-500/15 text-rose-400 border-rose-500/30' :
+                                  'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                                }`}>
+                                  {item.status}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{item.desc}</p>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
 
-                {/* Tab 2: Order Flow & VPVR */}
+                {/* Tab 3: Order Flow & DOM */}
                 {sidebarTab === 'flow' && (
                   <div className="pt-3 space-y-3">
                     {/* Pressure Meter */}
                     <div className="p-3 bg-[#070a10] rounded-xl border border-white/[0.08] space-y-2.5">
                       <div className="flex items-center justify-between text-xs font-mono">
                         <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-bold">
-                          Buyers: {data?.order_flow?.buy_pressure_pct ?? data?.volume_delta_proxy?.buy_pressure_pct}%
+                          Buyers: {data?.order_flow?.buy_pressure_pct ?? 50}%
                         </span>
                         <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-400 font-bold">
-                          Sellers: {data?.order_flow?.sell_pressure_pct ?? data?.volume_delta_proxy?.sell_pressure_pct}%
+                          Sellers: {data?.order_flow?.sell_pressure_pct ?? 50}%
                         </span>
                       </div>
 
                       <div className="w-full bg-slate-900 h-2.5 rounded-full overflow-hidden flex border border-slate-800">
                         <div
                           className="bg-gradient-to-r from-emerald-600 to-emerald-400 h-full transition-all duration-500"
-                          style={{ width: `${data?.order_flow?.buy_pressure_pct ?? data?.volume_delta_proxy?.buy_pressure_pct}%` }}
+                          style={{ width: `${data?.order_flow?.buy_pressure_pct ?? 50}%` }}
                         />
                         <div
                           className="bg-gradient-to-r from-rose-500 to-rose-600 h-full transition-all duration-500"
-                          style={{ width: `${data?.order_flow?.sell_pressure_pct ?? data?.volume_delta_proxy?.sell_pressure_pct}%` }}
+                          style={{ width: `${data?.order_flow?.sell_pressure_pct ?? 50}%` }}
                         />
                       </div>
 
                       <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
-                        <span>Net Delta: <strong className={(data?.order_flow?.net_delta ?? data?.volume_delta_proxy?.net_delta) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                          {(data?.order_flow?.net_delta ?? data?.volume_delta_proxy?.net_delta) >= 0 ? '+' : ''}{(data?.order_flow?.net_delta ?? data?.volume_delta_proxy?.net_delta)?.toLocaleString()}
+                        <span>Net Delta: <strong className={(data?.order_flow?.net_delta ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                          {(data?.order_flow?.net_delta ?? 0) >= 0 ? '+' : ''}{(data?.order_flow?.net_delta ?? 0).toLocaleString()}
                         </strong></span>
-                        <span>Vol: <strong className="text-white">{data?.volume?.toLocaleString()}</strong></span>
+                        <span>Vol: <strong className="text-white">{Number(data?.volume || 0).toLocaleString()}</strong></span>
                       </div>
                     </div>
 
-                    {/* Level 2 Market Depth (DOM) */}
+                    {/* Level 2 DOM (Modeled) */}
                     <div className="p-3 bg-[#070a10] rounded-xl border border-white/[0.08] space-y-2">
                       <div className="flex items-center justify-between text-[10px] font-mono">
                         <span className="text-slate-400 uppercase font-bold tracking-wider">
-                          Level 2 Market Depth (DOM)
+                          Level 2 Depth of Market (DOM)
                         </span>
-                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/25">
+                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/25">
                           MODELED L2 BOOK
                         </span>
                       </div>
@@ -3097,22 +3154,21 @@ export default function IntradayTerminal() {
                         ];
                         const asks = [
                           { price: price + tick, qty: Math.round(baseVol * sellPct * 1.4), orders: Math.max(1, Math.round(sellPct * 14)) },
-                          { price: price + tick * 2, qty: Math.round(baseVol * sellPct * 2.2), orders: Math.max(1, Math.round(sellPct * 25)) },
-                          { price: price + tick * 3, qty: Math.round(baseVol * sellPct * 2.9), orders: Math.max(1, Math.round(sellPct * 38)) },
+                          { price: price + tick * 2, qty: Math.round(baseVol * sellPct * 2.6), orders: Math.max(1, Math.round(sellPct * 31)) },
+                          { price: price + tick * 3, qty: Math.round(baseVol * sellPct * 3.4), orders: Math.max(1, Math.round(sellPct * 45)) },
                           { price: price + tick * 4, qty: Math.round(baseVol * sellPct * 1.8), orders: Math.max(1, Math.round(sellPct * 20)) },
-                          { price: price + tick * 5, qty: Math.round(baseVol * sellPct * 1.0), orders: Math.max(1, Math.round(sellPct * 9)) },
+                          { price: price + tick * 5, qty: Math.round(baseVol * sellPct * 0.9), orders: Math.max(1, Math.round(sellPct * 9)) },
                         ];
 
-                        const maxQty = Math.max(...bids.map(b => b.qty), ...asks.map(a => a.qty), 1);
                         const totalBidQty = bids.reduce((s, b) => s + b.qty, 0);
                         const totalAskQty = asks.reduce((s, a) => s + a.qty, 0);
                         const totalBookQty = totalBidQty + totalAskQty || 1;
+                        const maxQty = Math.max(...bids.map(b => b.qty), ...asks.map(a => a.qty), 1);
                         const spread = (asks[0].price - bids[0].price).toFixed(2);
                         const spreadPct = ((spread / price) * 100).toFixed(3);
 
                         return (
-                          <div className="space-y-1 font-mono text-[10px] tabular-nums">
-                            {/* Column headers */}
+                          <div className="font-mono space-y-1">
                             <div className="grid grid-cols-6 text-[8.5px] text-slate-500 uppercase pb-1 border-b border-white/[0.06] font-bold">
                               <span className="text-left">Orders</span>
                               <span className="text-right">Qty</span>
@@ -3122,30 +3178,17 @@ export default function IntradayTerminal() {
                               <span className="text-right">Orders</span>
                             </div>
 
-                            {/* 5 depth rows */}
                             {bids.map((b, idx) => {
                               const a = asks[idx];
                               const bDepth = Math.min(100, Math.round((b.qty / maxQty) * 100));
                               const aDepth = Math.min(100, Math.round((a.qty / maxQty) * 100));
                               return (
                                 <div key={idx} className="grid grid-cols-6 items-center py-0.5 relative text-[9.5px]">
-                                  {/* Bid depth background bar */}
-                                  <div
-                                    className="absolute left-0 top-0 bottom-0 bg-emerald-500/10 pointer-events-none rounded-l"
-                                    style={{ width: `${bDepth / 2}%` }}
-                                  />
-                                  {/* Ask depth background bar */}
-                                  <div
-                                    className="absolute right-0 top-0 bottom-0 bg-rose-500/10 pointer-events-none rounded-r"
-                                    style={{ width: `${aDepth / 2}%` }}
-                                  />
-
-                                  {/* Bid info */}
+                                  <div className="absolute left-0 top-0 bottom-0 bg-emerald-500/10 pointer-events-none rounded-l" style={{ width: `${bDepth / 2}%` }} />
+                                  <div className="absolute right-0 top-0 bottom-0 bg-rose-500/10 pointer-events-none rounded-r" style={{ width: `${aDepth / 2}%` }} />
                                   <span className="text-slate-500 text-left relative z-10">{b.orders}</span>
                                   <span className="text-slate-300 text-right relative z-10">{b.qty.toLocaleString()}</span>
                                   <span className="text-emerald-400 font-bold text-right relative z-10">{b.price.toFixed(2)}</span>
-
-                                  {/* Ask info */}
                                   <span className="text-rose-400 font-bold text-left pl-2 relative z-10">{a.price.toFixed(2)}</span>
                                   <span className="text-slate-300 text-right relative z-10">{a.qty.toLocaleString()}</span>
                                   <span className="text-slate-500 text-right relative z-10">{a.orders}</span>
@@ -3153,7 +3196,6 @@ export default function IntradayTerminal() {
                               );
                             })}
 
-                            {/* Footer totals */}
                             <div className="pt-1.5 border-t border-white/[0.06] flex items-center justify-between text-[10px]">
                               <div className="flex items-center gap-1">
                                 <span className="text-emerald-400 font-bold">{totalBidQty.toLocaleString()}</span>
@@ -3171,367 +3213,183 @@ export default function IntradayTerminal() {
                         );
                       })()}
                     </div>
-
-                    {/* VPVR Distribution */}
-                    {data?.volume_profile && (
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums text-center">
-                          <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/25">
-                            <span className="text-[9px] text-amber-400 block font-bold uppercase">POC Price</span>
-                            <span className="font-bold text-white mt-0.5 block">{currSym}{data.volume_profile.poc_price}</span>
-                          </div>
-                          <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/25">
-                            <span className="text-[9px] text-cyan-400 block font-bold uppercase">VAL (70%)</span>
-                            <span className="font-bold text-slate-200 mt-0.5 block">{currSym}{data.volume_profile.val_price}</span>
-                          </div>
-                          <div className="p-2 rounded-lg bg-purple-500/10 border border-purple-500/25">
-                            <span className="text-[9px] text-purple-400 block font-bold uppercase">VAH (70%)</span>
-                            <span className="font-bold text-slate-200 mt-0.5 block">{currSym}{data.volume_profile.vah_price}</span>
-                          </div>
-                        </div>
-
-                        <div className="space-y-1 max-h-48 overflow-y-auto pr-1 scrollbar-thin">
-                          {data.volume_profile.profile?.slice(0, 10).map((b, idx) => (
-                            <div key={idx} className="flex items-center gap-2 text-[10px] font-mono py-0.5 px-2 rounded-lg bg-[#070a10]">
-                              <span className="w-12 font-bold tabular-nums">{b.price.toFixed(2)}</span>
-                              <div className="flex-1 bg-slate-900 h-1.5 rounded-full overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full ${b.is_poc ? 'bg-amber-400' : b.in_value_area ? 'bg-cyan-500' : 'bg-slate-700'}`}
-                                  style={{ width: `${Math.min(b.pct_of_total * 4, 100)}%` }}
-                                />
-                              </div>
-                              {b.is_poc && <span className="text-[8px] bg-amber-400 text-black px-1 rounded font-bold">POC</span>}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 )}
 
-                {/* Tab 3: Options & PCR */}
+                {/* Tab 4: Options & OI */}
                 {sidebarTab === 'options' && (
                   <div className="pt-3 space-y-3">
-                    {pcrData && pcrData.available !== false ? (
-                      <div className="space-y-2.5">
-                        <div className="p-3 rounded-xl bg-[#070a10] border border-white/[0.08] flex items-center justify-between">
-                          <div>
-                            <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider block">PCR OI Ratio</span>
-                            <div className="flex items-baseline gap-1 mt-0.5">
-                              <span className={`text-2xl font-black font-mono tabular-nums ${
-                                pcrData.color === 'bearish' ? 'text-rose-400' :
-                                pcrData.color === 'bullish' ? 'text-emerald-400' : 'text-amber-400'
-                              }`}>
-                                {pcrData.pcr_oi}
-                              </span>
-                              <span className="text-[10px] text-slate-500 font-mono">OI</span>
-                            </div>
-                          </div>
-                          <div className="text-right">
-                            <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full border uppercase ${
-                              pcrData.color === 'bearish' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
-                              pcrData.color === 'bullish' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
+                    {pcrLoading ? (
+                      <div className="h-40 flex items-center justify-center text-xs text-slate-400 gap-2">
+                        <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
+                        <span>Fetching live options open interest...</span>
+                      </div>
+                    ) : pcrData ? (
+                      <div className="space-y-3">
+                        {/* PCR Banner */}
+                        <div className="p-3 bg-[#070a10] rounded-xl border border-white/[0.08] space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-slate-300">Put-Call Ratio (PCR)</span>
+                            <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border uppercase ${
+                              pcrData.pcr >= 1.1 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
+                              pcrData.pcr <= 0.7 ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
                               'bg-amber-500/20 text-amber-300 border-amber-500/40'
                             }`}>
-                              {pcrData.sentiment?.replace('_', ' ')}
+                              {pcrData.sentiment || 'NEUTRAL'} ({Number(pcrData.pcr || 1.0).toFixed(2)})
                             </span>
-                            <p className="text-[10px] text-slate-400 mt-1 font-mono">{pcrData.expiry_date}</p>
+                          </div>
+
+                          <div className="w-full bg-slate-900 h-2.5 rounded-full overflow-hidden flex border border-slate-800">
+                            <div className="bg-rose-500 h-full" style={{ width: `${Math.round(((pcrData.call_oi || 1) / ((pcrData.call_oi || 1) + (pcrData.put_oi || 1))) * 100)}%` }} />
+                            <div className="bg-emerald-500 h-full" style={{ width: `${Math.round(((pcrData.put_oi || 1) / ((pcrData.call_oi || 1) + (pcrData.put_oi || 1))) * 100)}%` }} />
+                          </div>
+
+                          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                            <span className="text-rose-400">Calls: {Number(pcrData.call_oi || 0).toLocaleString()}</span>
+                            <span className="text-emerald-400">Puts: {Number(pcrData.put_oi || 0).toLocaleString()}</span>
                           </div>
                         </div>
 
-                        {/* Open Interest Bar */}
-                        <div className="space-y-1 p-2.5 rounded-xl bg-[#070a10] border border-white/[0.08]">
-                          <div className="flex justify-between text-[10px] font-mono tabular-nums">
-                            <span className="text-emerald-400 font-bold">Calls: {(pcrData.call_oi / 1000).toFixed(0)}K</span>
-                            <span className="text-rose-400 font-bold">Puts: {(pcrData.put_oi / 1000).toFixed(0)}K</span>
+                        {/* Top Resistance / Support Walls */}
+                        <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                          <div className="p-2.5 rounded-xl bg-[#070a10] border border-rose-500/30">
+                            <span className="text-[9px] text-rose-400 font-bold uppercase block">Call Wall (Resistance)</span>
+                            <span className="text-sm font-bold text-white block mt-0.5">{currSym}{pcrData.call_wall_strike || '—'}</span>
+                            <span className="text-[10px] text-slate-400 block mt-0.5">{Number(pcrData.call_wall_oi || 0).toLocaleString()} OI</span>
                           </div>
-                          <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden flex">
-                            {(() => {
-                              const total = (pcrData.call_oi || 0) + (pcrData.put_oi || 0) || 1;
-                              const callPct = Math.round((pcrData.call_oi / total) * 100);
-                              return (
-                                <>
-                                  <div className="bg-emerald-500 h-full" style={{ width: `${callPct}%` }} />
-                                  <div className="bg-rose-500 h-full" style={{ width: `${100 - callPct}%` }} />
-                                </>
-                              );
-                            })()}
+                          <div className="p-2.5 rounded-xl bg-[#070a10] border border-emerald-500/30">
+                            <span className="text-[9px] text-emerald-400 font-bold uppercase block">Put Wall (Support)</span>
+                            <span className="text-sm font-bold text-white block mt-0.5">{currSym}{pcrData.put_wall_strike || '—'}</span>
+                            <span className="text-[10px] text-slate-400 block mt-0.5">{Number(pcrData.put_wall_oi || 0).toLocaleString()} OI</span>
                           </div>
                         </div>
-
-                        {pcrData.max_pain_strike && (
-                          <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.08] space-y-1">
-                            <div className="flex justify-between items-center text-xs">
-                              <span className="text-slate-400 font-medium">Max Pain Strike:</span>
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-bold font-mono text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/25">
-                                  {currSym}{pcrData.max_pain_strike}
-                                </span>
-                                {data?.current_price && (
-                                  <span className={`text-[10px] font-mono font-bold ${
-                                    pcrData.max_pain_strike >= data.current_price ? 'text-emerald-400' : 'text-rose-400'
-                                  }`}>
-                                    {pcrData.max_pain_strike >= data.current_price ? '+' : ''}
-                                    {((pcrData.max_pain_strike - data.current_price) / data.current_price * 100).toFixed(1)}%
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            <p className="text-[10px] text-slate-500 font-mono">
-                              Dealers experience minimum option payout at {currSym}{pcrData.max_pain_strike}. Expiry gravity anchor.
-                            </p>
-                          </div>
-                        )}
-
-                        {/* Top Call Strikes (Resistance Walls) */}
-                        {pcrData.top_call_strikes && pcrData.top_call_strikes.length > 0 && (
-                          <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.08] space-y-1.5">
-                            <div className="flex items-center justify-between text-[10px] font-mono">
-                              <span className="text-cyan-400 uppercase font-bold tracking-wider">Top Call Walls (Resistance)</span>
-                              <span className="text-slate-500">Call OI</span>
-                            </div>
-                            {(() => {
-                              const maxCall = Math.max(...pcrData.top_call_strikes.map(s => s.oi), 1);
-                              return pcrData.top_call_strikes.slice(0, 4).map((item, idx) => (
-                                <div key={idx} className="space-y-0.5">
-                                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-bold text-white">{currSym}{item.strike}</span>
-                                      {idx === 0 && <span className="text-[8px] bg-cyan-500/20 text-cyan-300 px-1 rounded font-bold">L1 WALL</span>}
-                                    </div>
-                                    <span className="text-cyan-400 font-bold">{(item.oi / 1000).toFixed(1)}K</span>
-                                  </div>
-                                  <div className="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden">
-                                    <div className="bg-gradient-to-r from-cyan-600 to-cyan-400 h-full rounded-full transition-all duration-300" style={{ width: `${(item.oi / maxCall) * 100}%` }} />
-                                  </div>
-                                </div>
-                              ));
-                            })()}
-                          </div>
-                        )}
-
-                        {/* Top Put Strikes (Support Walls) */}
-                        {pcrData.top_put_strikes && pcrData.top_put_strikes.length > 0 && (
-                          <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.08] space-y-1.5">
-                            <div className="flex items-center justify-between text-[10px] font-mono">
-                              <span className="text-rose-400 uppercase font-bold tracking-wider">Top Put Walls (Support)</span>
-                              <span className="text-slate-500">Put OI</span>
-                            </div>
-                            {(() => {
-                              const maxPut = Math.max(...pcrData.top_put_strikes.map(s => s.oi), 1);
-                              return pcrData.top_put_strikes.slice(0, 4).map((item, idx) => (
-                                <div key={idx} className="space-y-0.5">
-                                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-bold text-white">{currSym}{item.strike}</span>
-                                      {idx === 0 && <span className="text-[8px] bg-rose-500/20 text-rose-300 px-1 rounded font-bold">L1 FLOOR</span>}
-                                    </div>
-                                    <span className="text-rose-400 font-bold">{(item.oi / 1000).toFixed(1)}K</span>
-                                  </div>
-                                  <div className="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden">
-                                    <div className="bg-gradient-to-r from-rose-600 to-rose-400 h-full rounded-full transition-all duration-300" style={{ width: `${(item.oi / maxPut) * 100}%` }} />
-                                  </div>
-                                </div>
-                              ));
-                            })()}
-                          </div>
-                        )}
-
-                        <p className="text-[11px] text-slate-400 leading-snug">💡 {pcrData.sentiment_label}</p>
                       </div>
                     ) : (
-                      <div className="p-6 text-center text-xs text-slate-400 bg-[#070a10] rounded-xl border border-white/[0.06]">
-                        {pcrLoading ? 'Loading live options chain...' : 'No options chain available for this ticker.'}
+                      <div className="p-4 text-center text-xs text-slate-500">
+                        Options chain data not available for this instrument.
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* Tab 4: Position Sizing & Real Friction */}
+                {/* Tab 5: Position Sizing & Real Friction */}
                 {sidebarTab === 'calc' && (
                   <div className="pt-3 space-y-3">
-                    {/* Capital Quick Presets */}
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                        <span>Account Capital:</span>
-                        <span className="text-white font-bold">{currSym}{Number(calcCapital || 0).toLocaleString()}</span>
-                      </div>
-                      <div className="grid grid-cols-4 sm:grid-cols-5 gap-1">
-                        {(currSym === '₹' ? [
-                          { label: '₹50K', val: 50000 },
-                          { label: '₹1L', val: 100000 },
-                          { label: '₹2.5L', val: 250000 },
-                          { label: '₹5L', val: 500000 },
-                          { label: '₹10L', val: 1000000 },
-                        ] : [
-                          { label: '$10K', val: 10000 },
-                          { label: '$25K', val: 25000 },
-                          { label: '$50K', val: 50000 },
-                          { label: '$100K', val: 100000 },
-                        ]).map(preset => (
-                          <button
-                            key={preset.label}
-                            type="button"
-                            onClick={() => setCalcCapital(preset.val.toString())}
-                            className={`py-1 px-1 text-[10px] font-mono font-bold rounded-lg border transition ${
-                              Number(calcCapital) === preset.val
-                                ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-                                : 'bg-[#070a10] text-slate-400 border-white/[0.06] hover:text-white hover:border-slate-700'
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                      </div>
+                    {/* MIS / CNC Product Toggle */}
+                    <div className="flex items-center bg-[#070a10] p-1 rounded-xl border border-white/[0.08]">
+                      <button
+                        onClick={() => setCalcProduct('MIS')}
+                        className={`flex-1 py-1 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                          calcProduct === 'MIS'
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 shadow-sm'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <span>MIS (Intraday 5x)</span>
+                      </button>
+                      <button
+                        onClick={() => setCalcProduct('CNC')}
+                        className={`flex-1 py-1 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                          calcProduct === 'CNC'
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 shadow-sm'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <span>CNC (Delivery 1x)</span>
+                      </button>
                     </div>
 
-                    {/* Risk % Quick Tiers */}
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-                        <span>Max Risk Per Trade:</span>
-                        <span className="text-amber-400 font-bold">{calcRiskPct}% ({currSym}{Math.round((Number(calcCapital) || 0) * (calcRiskPct / 100)).toLocaleString()})</span>
-                      </div>
-                      <div className="grid grid-cols-4 gap-1">
-                        {[
-                          { label: '0.5% Cons.', val: 0.5 },
-                          { label: '1.0% Std.', val: 1.0 },
-                          { label: '1.5% Active', val: 1.5 },
-                          { label: '2.0% Agg.', val: 2.0 },
-                        ].map(tier => (
-                          <button
-                            key={tier.val}
-                            type="button"
-                            onClick={() => setCalcRiskPct(tier.val)}
-                            className={`py-1 px-1 text-[10px] font-mono font-bold rounded-lg border transition ${
-                              calcRiskPct === tier.val
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                                : 'bg-[#070a10] text-slate-400 border-white/[0.06] hover:text-white hover:border-slate-700'
-                            }`}
-                          >
-                            {tier.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div>
-                        <label className="text-slate-400 block mb-1 font-medium text-[11px]">Capital ({currSym})</label>
-                        <input
-                          type="number"
-                          value={calcCapital}
-                          onChange={(e) => setCalcCapital(e.target.value)}
-                          className="w-full bg-[#070a10] border border-white/[0.1] rounded-lg px-2.5 py-1.5 font-mono text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-slate-400 block mb-1 font-medium text-[11px]">Risk %</label>
-                        <select
-                          value={calcRiskPct}
-                          onChange={(e) => setCalcRiskPct(Number(e.target.value))}
-                          className="w-full bg-[#070a10] border border-white/[0.1] rounded-lg px-2.5 py-1.5 font-mono text-xs text-white"
-                        >
-                          <option value={0.5}>0.5%</option>
-                          <option value={1.0}>1.0%</option>
-                          <option value={1.5}>1.5%</option>
-                          <option value={2.0}>2.0%</option>
-                        </select>
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400 font-medium text-[11px]">Entry ({currSym})</label>
-                          {data?.current_price && (
-                            <button
-                              type="button"
-                              onClick={() => setCalcEntry(data.current_price.toString())}
-                              className="text-[9px] text-cyan-400 hover:text-cyan-300 font-mono font-bold"
-                            >
-                              Fill LTP
-                            </button>
-                          )}
+                    {/* Inputs */}
+                    <div className="space-y-2 text-xs">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="text-slate-400 block mb-1 font-mono text-[10px]">CAPITAL ({currSym})</label>
+                          <input
+                            type="number"
+                            value={calcCapital}
+                            onChange={(e) => setCalcCapital(e.target.value)}
+                            className="w-full bg-[#070a10] border border-white/[0.08] focus:border-cyan-500/50 rounded-xl px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none"
+                          />
                         </div>
-                        <input
-                          type="number" step="0.05"
-                          value={calcEntry}
-                          onChange={(e) => setCalcEntry(e.target.value)}
-                          className="w-full bg-[#070a10] border border-white/[0.1] rounded-lg px-2.5 py-1.5 font-mono text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-slate-400 font-medium text-[11px]">Stop ({currSym})</label>
-                          {data?.supertrend ? (
-                            <button
-                              type="button"
-                              onClick={() => setCalcStop(data.supertrend.toFixed(2))}
-                              className="text-[9px] text-rose-400 hover:text-rose-300 font-mono font-bold"
-                            >
-                              Fill ST
-                            </button>
-                          ) : data?.low ? (
-                            <button
-                              type="button"
-                              onClick={() => setCalcStop(data.low.toString())}
-                              className="text-[9px] text-rose-400 hover:text-rose-300 font-mono font-bold"
-                            >
-                              Fill Low
-                            </button>
-                          ) : null}
+                        <div>
+                          <label className="text-slate-400 block mb-1 font-mono text-[10px]">RISK PER TRADE (%)</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={calcRiskPct}
+                            onChange={(e) => setCalcRiskPct(e.target.value)}
+                            className="w-full bg-[#070a10] border border-white/[0.08] focus:border-cyan-500/50 rounded-xl px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none"
+                          />
                         </div>
-                        <input
-                          type="number" step="0.05"
-                          value={calcStop}
-                          onChange={(e) => setCalcStop(e.target.value)}
-                          className="w-full bg-[#070a10] border border-white/[0.1] rounded-lg px-2.5 py-1.5 font-mono text-xs text-white"
-                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="text-slate-400 block mb-1 font-mono text-[10px]">ENTRY PRICE ({currSym})</label>
+                          <input
+                            type="number"
+                            step="any"
+                            value={calcEntry}
+                            onChange={(e) => setCalcEntry(e.target.value)}
+                            className="w-full bg-[#070a10] border border-white/[0.08] focus:border-cyan-500/50 rounded-xl px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-slate-400 block mb-1 font-mono text-[10px]">STOP LOSS ({currSym})</label>
+                          <input
+                            type="number"
+                            step="any"
+                            value={calcStop}
+                            onChange={(e) => setCalcStop(e.target.value)}
+                            className="w-full bg-[#070a10] border border-white/[0.08] focus:border-cyan-500/50 rounded-xl px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none"
+                          />
+                        </div>
                       </div>
                     </div>
 
+                    {/* Sizing Outputs & Net Friction */}
                     {sizingResults && (
-                      <div className="p-3 bg-[#070a10] rounded-xl border border-white/[0.08] space-y-2.5 text-xs font-mono tabular-nums">
-                        <div className="grid grid-cols-3 gap-2 text-center">
-                          <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
-                            <span className="text-[9px] text-slate-400 block font-sans uppercase font-bold">SHARES</span>
-                            <span className="text-base font-bold text-cyan-300 block">{sizingResults.exactShares}</span>
+                      <div className="space-y-2 pt-2 border-t border-white/[0.06] text-xs font-mono tabular-nums">
+                        <div className="p-2.5 rounded-xl bg-[#070a10] border border-cyan-500/30 space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-400">Position Size:</span>
+                            <span className="font-bold text-cyan-300 text-sm">{sizingResults.shares} Shares</span>
                           </div>
-                          <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
-                            <span className="text-[9px] text-slate-400 block font-sans uppercase font-bold">MARGIN</span>
-                            <span className="text-base font-bold text-white block">{currSym}{sizingResults.marginRequired?.toLocaleString()}</span>
+                          <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <span>Margin Required:</span>
+                            <span className="text-white font-semibold">{currSym}{sizingResults.marginRequired.toLocaleString()}</span>
                           </div>
-                          <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
-                            <span className="text-[9px] text-slate-400 block font-sans uppercase font-bold">FEES</span>
-                            <span className="text-base font-bold text-amber-400 block">{currSym}{sizingResults.totalCharges}</span>
+                          <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <span>Max Capital at Risk:</span>
+                            <span className="text-rose-400 font-semibold">{currSym}{sizingResults.actualRiskAmount.toLocaleString()}</span>
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between text-[11px] p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-300">
-                          <span>Breakeven Move:</span>
-                          <span className="font-bold">+{currSym}{sizingResults.breakevenMovePts} ({sizingResults.breakevenMovePct}%)</span>
+                        {/* Regulatory Breakdown */}
+                        <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] space-y-1 text-[11px]">
+                          <div className="flex items-center justify-between text-slate-400 pb-1 border-b border-white/[0.04]">
+                            <span>All-In Friction (STT+Brokerage+GST):</span>
+                            <span className="font-bold text-amber-300">{currSym}{sizingResults.totalCharges}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-slate-400">
+                            <span>Required Breakeven Move:</span>
+                            <span className="text-cyan-300 font-bold">+{currSym}{sizingResults.breakevenMovePts} ({sizingResults.breakevenMovePct}%)</span>
+                          </div>
+                          <div className="flex items-center justify-between text-slate-400">
+                            <span>Net Profit @ Target 1 (1.5R):</span>
+                            <span className="text-emerald-400 font-bold">+{currSym}{sizingResults.netT1.toLocaleString()}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-slate-400">
+                            <span>Net Profit @ Target 2 (2.5R):</span>
+                            <span className="text-purple-300 font-bold">+{currSym}{sizingResults.netT2.toLocaleString()}</span>
+                          </div>
                         </div>
-
-                        <button
-                          onClick={() => {
-                            setNewTrade({
-                              ticker: ticker.split('.')[0],
-                              direction: sizingResults.isLong ? 'LONG' : 'SHORT',
-                              entry: calcEntry,
-                              exit: '',
-                              qty: sizingResults.exactShares.toString(),
-                              note: 'From position sizing calculator'
-                            });
-                            setSidebarTab('log');
-                            setTradeLogOpen(true);
-                          }}
-                          className="w-full py-2 bg-gradient-to-r from-cyan-500/20 to-emerald-500/20 hover:from-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold rounded-xl text-xs transition"
-                        >
-                          + Push to Trade Log
-                        </button>
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* Tab 5: Multi-TF Confluence */}
+                {/* Tab 6: MTF Matrix */}
                 {sidebarTab === 'confluence' && (
                   <div className="pt-3 space-y-3">
                     <div className="grid grid-cols-3 gap-2 text-center font-mono text-xs">
@@ -3553,13 +3411,13 @@ export default function IntradayTerminal() {
                     <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.08] flex items-center justify-between text-xs">
                       <span className="text-slate-400 font-medium">Consensus Bias:</span>
                       <span className="font-bold font-mono text-cyan-300 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30">
-                        {data?.multi_timeframe?.confluence_bias} ({data?.multi_timeframe?.confluence_score}%)
+                        {data?.multi_timeframe?.confluence_bias || 'NEUTRAL'} ({data?.multi_timeframe?.confluence_score || 50}%)
                       </span>
                     </div>
                   </div>
                 )}
 
-                {/* Tab 6: Trade Log */}
+                {/* Tab 7: Trade Log */}
                 {sidebarTab === 'log' && (
                   <div className="pt-3 space-y-3">
                     <div className="flex items-center justify-between">
@@ -3594,90 +3452,85 @@ export default function IntradayTerminal() {
 
                     {/* Trade Entry Form */}
                     {tradeLogOpen && (
-                      <div className="p-3 bg-[#070a10] rounded-xl border border-white/[0.08] space-y-2">
-                        <div className="grid grid-cols-2 gap-2 text-xs">
-                          <input
-                            value={newTrade.ticker}
-                            onChange={e => setNewTrade(p => ({...p, ticker: e.target.value}))}
-                            placeholder="Ticker (e.g. SBIN)"
-                            className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white"
-                          />
-                          <select
-                            value={newTrade.direction}
-                            onChange={e => setNewTrade(p => ({...p, direction: e.target.value}))}
-                            className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white"
+                      <div className="p-3 bg-[#070a10] rounded-xl border border-white/[0.08] space-y-2 text-xs">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => setNewTrade({ ...newTrade, direction: 'LONG' })}
+                            className={`flex-1 py-1 rounded-lg font-bold ${newTrade.direction === 'LONG' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-slate-900 text-slate-400'}`}
                           >
-                            <option value="LONG">LONG</option>
-                            <option value="SHORT">SHORT</option>
-                          </select>
+                            LONG
+                          </button>
+                          <button
+                            onClick={() => setNewTrade({ ...newTrade, direction: 'SHORT' })}
+                            className={`flex-1 py-1 rounded-lg font-bold ${newTrade.direction === 'SHORT' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40' : 'bg-slate-900 text-slate-400'}`}
+                          >
+                            SHORT
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
                           <input
-                            type="number" step="0.05"
+                            type="number"
+                            placeholder="Entry"
                             value={newTrade.entry}
-                            onChange={e => setNewTrade(p => ({...p, entry: e.target.value}))}
-                            placeholder="Entry price"
-                            className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white"
-                          />
-                          <input
-                            type="number" step="0.05"
-                            value={newTrade.exit}
-                            onChange={e => setNewTrade(p => ({...p, exit: e.target.value}))}
-                            placeholder="Exit price"
-                            className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white"
+                            onChange={(e) => setNewTrade({ ...newTrade, entry: e.target.value })}
+                            className="bg-slate-950 border border-slate-800 rounded-lg p-1.5 text-white font-mono"
                           />
                           <input
                             type="number"
-                            value={newTrade.qty}
-                            onChange={e => setNewTrade(p => ({...p, qty: e.target.value}))}
-                            placeholder="Quantity"
-                            className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white"
+                            placeholder="Exit"
+                            value={newTrade.exit}
+                            onChange={(e) => setNewTrade({ ...newTrade, exit: e.target.value })}
+                            className="bg-slate-950 border border-slate-800 rounded-lg p-1.5 text-white font-mono"
                           />
-                          <button
-                            onClick={() => setNewTrade(p => ({...p, ticker: ticker.split('.')[0], entry: data?.current_price?.toString() || ''}))}
-                            className="bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded-lg px-2 py-1 text-xs font-semibold"
-                          >
-                            Sync Live
-                          </button>
+                          <input
+                            type="number"
+                            placeholder="Qty"
+                            value={newTrade.qty}
+                            onChange={(e) => setNewTrade({ ...newTrade, qty: e.target.value })}
+                            className="bg-slate-950 border border-slate-800 rounded-lg p-1.5 text-white font-mono"
+                          />
                         </div>
                         <button
                           onClick={addTradeEntry}
-                          className="w-full py-1.5 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 font-bold rounded-lg text-xs border border-cyan-500/40"
+                          className="w-full py-1.5 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 font-bold rounded-lg border border-cyan-500/40"
                         >
-                          Save Position
+                          Record Execution
                         </button>
                       </div>
                     )}
 
                     {/* Trades List */}
-                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1 scrollbar-thin">
-                      {tradeLog.slice(0, 15).map(t => (
-                        <div key={t.id} className="flex items-center justify-between p-2 rounded-xl bg-[#070a10] border border-white/[0.06] text-xs">
-                          <div className="flex items-center gap-2">
-                            <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded border ${t.direction === 'LONG' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-rose-500/20 text-rose-300 border-rose-500/40'}`}>
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1 scrollbar-thin">
+                      {tradeLog.map(t => (
+                        <div key={t.id} className="p-2 bg-[#070a10] border border-white/[0.06] rounded-xl flex items-center justify-between text-xs font-mono">
+                          <div>
+                            <span className="font-bold text-white mr-1.5">{t.ticker}</span>
+                            <span className={`text-[10px] font-bold ${t.direction === 'LONG' ? 'text-emerald-400' : 'text-rose-400'}`}>
                               {t.direction}
                             </span>
-                            <span className="font-bold text-white">{t.ticker}</span>
-                            <span className="text-[10px] text-slate-500 font-mono">{t.time}</span>
-                          </div>
-                          <div className="flex items-center gap-2 font-mono tabular-nums">
-                            <span className={`font-bold ${t.status === 'WIN' ? 'text-emerald-400' : t.status === 'LOSS' ? 'text-rose-400' : 'text-slate-400'}`}>
-                              {t.grossPnl !== null ? `${t.grossPnl >= 0 ? '+' : ''}${currSym}${t.grossPnl}` : 'OPEN'}
+                            <span className="text-[10px] text-slate-500 block">
+                              {currSym}{t.entry} → {t.exit ? `${currSym}${t.exit}` : 'OPEN'} ({t.qty} sh)
                             </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {t.grossPnl !== null ? (
+                              <span className={`font-bold ${t.grossPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                {t.grossPnl >= 0 ? '+' : ''}{currSym}{t.grossPnl}
+                              </span>
+                            ) : (
+                              <span className="text-amber-400 font-bold">OPEN</span>
+                            )}
                             <button onClick={() => removeTrade(t.id)} className="text-slate-600 hover:text-rose-400">
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </div>
                       ))}
-                      {tradeLog.length === 0 && (
-                        <p className="text-center text-xs text-slate-500 py-6">No trades logged in current session.</p>
-                      )}
                     </div>
                   </div>
                 )}
-
               </div>
             </div>
-
           </div>
 
           {/* ── LOWER INTELLIGENCE GRID: RADAR SCANNER & DEALS SCANNER ── */}
@@ -3694,10 +3547,27 @@ export default function IntradayTerminal() {
                       <h3 className="text-sm font-bold text-white tracking-wide">
                         Intraday Radar Scanner ({scannerMarket})
                       </h3>
-                      <p className="text-[11px] text-slate-400">Real-time breakouts &amp; momentum deviations</p>
+                      <p className="text-[11px] text-slate-400">Real-time breakouts &amp; volume anomalies</p>
                     </div>
                   </div>
                   <InfoBadge infoKey="intraday_rvol" />
+                </div>
+
+                {/* Filter Tabs */}
+                <div className="flex items-center gap-1.5 mt-2 overflow-x-auto pb-1 scrollbar-none text-[11px] font-mono">
+                  {['ALL', 'ORB', 'RVOL', 'GAINERS', 'LOSERS'].map(f => (
+                    <button
+                      key={f}
+                      onClick={() => setScannerFilter(f)}
+                      className={`px-2 py-0.5 rounded-lg font-bold transition ${
+                        scannerFilter === f
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm'
+                          : 'bg-[#070a10] text-slate-400 border border-white/[0.04] hover:text-white'
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  ))}
                 </div>
 
                 <div className="mt-3 space-y-1.5 max-h-60 overflow-y-auto pr-1 scrollbar-thin">
@@ -3706,8 +3576,8 @@ export default function IntradayTerminal() {
                       <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
                       <span>Scanning high-liquidity stocks...</span>
                     </div>
-                  ) : (
-                    scannerData.map(item => (
+                  ) : filteredScannerData.length > 0 ? (
+                    filteredScannerData.map(item => (
                       <div
                         key={item.ticker}
                         onClick={() => changeTicker(item.ticker)}
@@ -3741,6 +3611,10 @@ export default function IntradayTerminal() {
                         </div>
                       </div>
                     ))
+                  ) : (
+                    <div className="h-32 flex items-center justify-center text-xs text-slate-500">
+                      No matching opportunities in current filter
+                    </div>
                   )}
                 </div>
               </div>
@@ -3758,70 +3632,77 @@ export default function IntradayTerminal() {
               <div>
                 <div className="flex items-center justify-between pb-3 border-b border-white/[0.06]">
                   <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-orange-500/15 border border-orange-500/30 text-orange-400 shadow-sm">
-                      <Flame className="w-4 h-4" />
+                    <div className="p-2 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-400 shadow-sm">
+                      <Layers className="w-4 h-4" />
                     </div>
                     <div>
                       <h3 className="text-sm font-bold text-white tracking-wide">
-                        NSE Block &amp; Bulk Deals
+                        NSE Institutional Block &amp; Bulk Deals
                       </h3>
-                      <p className="text-[11px] text-slate-400">Institutional smart-money prints</p>
+                      <p className="text-[11px] text-slate-400">Large fund movements &amp; block transitions</p>
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-2">
-                    <InfoBadge infoKey="block_deals" />
-                    {blockDeals && (
-                      <button onClick={exportBlockDealsCSV} className="text-xs px-2 py-1 rounded bg-slate-800 text-slate-300 hover:text-white" title="Export CSV">
-                        <Download className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
+                  <InfoBadge infoKey="block_bulk_deals" />
                 </div>
 
                 <div className="mt-3 space-y-1.5 max-h-60 overflow-y-auto pr-1 scrollbar-thin">
-                  {scannerMarket !== 'IN' ? (
-                    <div className="h-36 flex items-center justify-center text-xs text-slate-500 text-center p-4 bg-[#070a10] rounded-xl border border-white/[0.06]">
-                      Block &amp; Bulk deals feed is available for NSE (Indian market) securities.
+                  {blockDealsLoading ? (
+                    <div className="h-36 flex items-center justify-center text-xs text-slate-400 gap-2">
+                      <RefreshCw className="w-4 h-4 animate-spin text-purple-400" />
+                      <span>Tracking institutional transaction blotter...</span>
                     </div>
                   ) : blockDeals ? (
-                    [...(blockDeals.block_deals || []).map(d => ({...d, type: 'BLOCK'})),
-                     ...(blockDeals.bulk_deals || []).map(d => ({...d, type: 'BULK'}))].slice(0, 10).map((deal, idx) => (
+                    [
+                      ...(blockDeals.large_deals || []),
+                      ...(blockDeals.block_deals || []),
+                      ...(blockDeals.bulk_deals || [])
+                    ].slice(0, 10).map((deal, idx) => (
                       <div
                         key={idx}
                         onClick={() => {
-                          if (deal?.symbol) changeTicker(`${deal.symbol}.NS`);
+                          const sym = deal.symbol ? `${deal.symbol}.NS` : null;
+                          if (sym) changeTicker(sym);
                         }}
-                        className="flex items-center justify-between p-2 rounded-xl bg-[#070a10] border border-white/[0.06] hover:border-slate-700 cursor-pointer transition text-xs"
+                        className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] hover:border-purple-500/40 transition cursor-pointer flex items-center justify-between text-xs"
                       >
                         <div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-white">{deal.symbol}</span>
-                            <span className={`text-[8px] font-bold px-1 rounded uppercase ${deal.type === 'BLOCK' ? 'bg-purple-500/20 text-purple-300' : 'bg-orange-500/20 text-orange-300'}`}>
-                              {deal.type}
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-white font-mono">{deal.symbol || deal.ticker}</span>
+                            <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded border uppercase font-mono ${
+                              deal.trade_type === 'BUY' ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                            }`}>
+                              {deal.trade_type || 'DEAL'}
                             </span>
-                            <span className={`text-[8px] font-bold px-1 rounded ${deal.trade_type === 'B' || deal.trade_type === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                              {deal.trade_type === 'B' || deal.trade_type === 'BUY' ? 'BUY' : 'SELL'}
-                            </span>
+                            <span className="text-[10px] text-slate-500 truncate max-w-[140px]">{deal.client_name}</span>
                           </div>
-                          <p className="text-[10px] text-slate-400 truncate max-w-[140px] mt-0.5">{deal.client || 'Undisclosed'}</p>
                         </div>
+
                         <div className="text-right font-mono tabular-nums">
-                          <span className="text-slate-200 font-bold block">{deal.quantity?.toLocaleString() || '—'}</span>
-                          <span className="text-[10px] text-slate-400">@ ₹{deal.price || deal.avg_price || '—'}</span>
+                          <span className="text-white font-bold block">₹{deal.price}</span>
+                          <span className="text-[10px] text-slate-400">
+                            {deal.quantity ? `${(deal.quantity / 100000).toFixed(2)}L sh` : 'Block'}
+                          </span>
                         </div>
                       </div>
                     ))
                   ) : (
                     <div className="h-36 flex items-center justify-center text-xs text-slate-500">
-                      Loading NSE block &amp; bulk deal stream...
+                      No block deals reported in current session.
                     </div>
                   )}
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-white/[0.06] text-[11px] text-slate-500 text-right">
-                {blockDeals?.window_status ? `Window: ${blockDeals.window_status}` : 'Updated every 5 mins'}
+              <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-xs text-slate-400">
+                <span>Click deal symbol to load into terminal</span>
+                <div className="flex items-center gap-2">
+                  <button onClick={exportBlockDealsCSV} className="text-slate-400 hover:text-white flex items-center gap-1 font-semibold">
+                    <Download className="w-3 h-3" /> Export CSV
+                  </button>
+                  <button onClick={fetchBlockDeals} className="text-purple-400 hover:text-purple-300 font-semibold flex items-center gap-1">
+                    <RefreshCw className="w-3 h-3" /> Refresh Blotter
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -3829,53 +3710,54 @@ export default function IntradayTerminal() {
           {/* ── PRO HOTKEYS HUD MODAL ── */}
           {showHotkeysModal && (
             <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-              <div className="bg-[#0b0f17] border border-white/10 rounded-2xl p-5 max-w-md w-full shadow-2xl space-y-4 animate-in fade-in duration-150">
-                <div className="flex items-center justify-between pb-3 border-b border-white/[0.06]">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 bg-cyan-500/15 border border-cyan-500/30 rounded-xl text-cyan-400">
-                      <Keyboard className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-white">Pro Keyboard Shortcuts</h3>
-                      <p className="text-[11px] text-slate-400">High-frequency navigation HUD</p>
-                    </div>
+              <div className="bg-[#0b0f17] border border-cyan-500/40 rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl relative">
+                <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
+                  <div className="flex items-center gap-2">
+                    <Keyboard className="w-5 h-5 text-cyan-400" />
+                    <h3 className="font-bold text-white text-base">Pro Terminal Hotkeys</h3>
                   </div>
-                  <button onClick={() => setShowHotkeysModal(false)} className="p-1 rounded-lg text-slate-400 hover:text-white">
-                    <X className="w-4 h-4" />
+                  <button onClick={() => setShowHotkeysModal(false)} className="text-slate-400 hover:text-white">
+                    <X className="w-5 h-5" />
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  {[
-                    { key: '/', desc: 'Search Ticker' },
-                    { key: '1, 2, 3, 5', desc: '1m to 5m TFs' },
-                    { key: '4, 6', desc: '15m, 30m TFs' },
-                    { key: 'H', desc: '1h Timeframe' },
-                    { key: 'V', desc: 'Toggle VWAP' },
-                    { key: 'S', desc: 'Toggle Supertrend' },
-                    { key: 'C', desc: 'Toggle CPR' },
-                    { key: 'K', desc: 'Toggle Heikin-Ashi' },
-                    { key: 'R', desc: 'Refresh Data' },
-                    { key: 'F', desc: 'Fullscreen Chart' },
-                    { key: '?', desc: 'Hotkeys HUD' },
-                    { key: 'ESC', desc: 'Dismiss Modal' },
-                  ].map((item, idx) => (
-                    <div key={idx} className="flex items-center justify-between p-2 rounded-xl bg-[#070a10] border border-white/[0.06]">
-                      <span className="text-slate-300 text-[11px]">{item.desc}</span>
-                      <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 font-mono text-[10px] font-bold">
-                        {item.key}
-                      </kbd>
-                    </div>
-                  ))}
+                <div className="grid grid-cols-2 gap-3 text-xs font-mono">
+                  <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Command Search</span>
+                    <kbd className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700 font-bold">⌘K</kbd>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Pause / Resume Stream</span>
+                    <kbd className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700 font-bold">Space</kbd>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Cycle Timeframes</span>
+                    <kbd className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700 font-bold">T</kbd>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Toggle Bracket on Chart</span>
+                    <kbd className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700 font-bold">P</kbd>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Copy Battle Plan</span>
+                    <kbd className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700 font-bold">C</kbd>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Jump to Sizing Calc</span>
+                    <kbd className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700 font-bold">B</kbd>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Trader&apos;s Scratchpad</span>
+                    <kbd className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700 font-bold">J</kbd>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#070a10] border border-white/[0.06] flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Sub-Charts (Vol/RSI/CVD..)</span>
+                    <kbd className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700 font-bold">1 - 6</kbd>
+                  </div>
                 </div>
 
-                <div className="pt-2 border-t border-white/[0.06] flex justify-end">
-                  <button
-                    onClick={() => setShowHotkeysModal(false)}
-                    className="px-4 py-1.5 rounded-xl bg-cyan-500/20 text-cyan-300 font-bold text-xs border border-cyan-500/40"
-                  >
-                    Got it (Esc)
-                  </button>
+                <div className="pt-2 text-[11px] text-slate-400 text-center font-sans">
+                  Press <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">Esc</kbd> anytime to dismiss overlays and modals
                 </div>
               </div>
             </div>
@@ -3883,43 +3765,6 @@ export default function IntradayTerminal() {
 
         </main>
       </div>
-
-      <footer className="w-full border-t border-slate-900 bg-black/90 backdrop-blur-md py-6 px-4 sm:px-6 lg:px-8 mt-12 text-xs text-slate-400">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Link href="/" className="flex items-center gap-2 text-white font-bold no-underline hover:opacity-85 transition">
-              <div className="w-6 h-6 bg-white rounded-md flex items-center justify-center">
-                <TrendingUp className="w-3.5 h-3.5 text-black" />
-              </div>
-              <span className="text-sm font-bold text-white">StockIQ Pro</span>
-            </Link>
-            <span className="text-slate-700">|</span>
-            <span className="text-slate-400 text-xs">
-              by{' '}
-              <a
-                href="https://visheshsanghvi.qzz.io/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-slate-300 hover:text-white underline transition"
-              >
-                Vishesh Sanghvi
-              </a>
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6 text-xs text-slate-400">
-            <Link href="/" className="hover:text-white transition no-underline">Dashboard</Link>
-            <Link href="/browse" className="hover:text-white transition no-underline">Browse</Link>
-            <Link href="/portfolio" className="hover:text-white transition no-underline">Portfolio Tracker</Link>
-            <Link href="/features" className="hover:text-white transition no-underline">Features &amp; Docs</Link>
-            <Link href="/terms" className="hover:text-white transition no-underline">Terms &amp; Disclaimer</Link>
-          </div>
-
-          <p className="text-[11px] text-slate-500 text-center sm:text-right">
-            Data via Yahoo Finance &amp; NSE/BSE proxies (~15m delay). Not financial advice.
-          </p>
-        </div>
-      </footer>
     </div>
   );
 }

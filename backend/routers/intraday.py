@@ -215,6 +215,45 @@ def _calculate_pivots(daily_df: pd.DataFrame, today_date = None) -> Dict[str, An
     else:
         cpr_sentiment = "NEUTRAL_INSIDE_CPR"
 
+    # Institutional Confluence Clusters Detection (Levels clustered within 0.35%)
+    confluence_candidates = [
+        {"name": "Camarilla H4", "price": _safe_float(h4), "type": "BREAKOUT_RESISTANCE"},
+        {"name": "Camarilla H3", "price": _safe_float(h3), "type": "SHORT_RESISTANCE"},
+        {"name": "Camarilla L3", "price": _safe_float(l3), "type": "LONG_SUPPORT"},
+        {"name": "Camarilla L4", "price": _safe_float(l4), "type": "BREAKDOWN_SUPPORT"},
+        {"name": "Floor R1", "price": _safe_float(r1), "type": "RESISTANCE"},
+        {"name": "Floor S1", "price": _safe_float(s1), "type": "SUPPORT"},
+        {"name": "Floor R2", "price": _safe_float(r2), "type": "RESISTANCE"},
+        {"name": "Floor S2", "price": _safe_float(s2), "type": "SUPPORT"},
+        {"name": "CPR Pivot", "price": _safe_float(p), "type": "CENTRAL_PIVOT"},
+        {"name": "CPR Top (TC)", "price": _safe_float(cpr_top), "type": "RESISTANCE"},
+        {"name": "CPR Bottom (BC)", "price": _safe_float(cpr_bot), "type": "SUPPORT"},
+        {"name": "Prev Day High (PDH)", "price": _safe_float(h), "type": "MAJOR_RESISTANCE"},
+        {"name": "Prev Day Low (PDL)", "price": _safe_float(l), "type": "MAJOR_SUPPORT"},
+    ]
+    confluence_clusters = []
+    seen_pairs = set()
+    for i in range(len(confluence_candidates)):
+        for j in range(i + 1, len(confluence_candidates)):
+            c1 = confluence_candidates[i]
+            c2 = confluence_candidates[j]
+            p1, p2 = c1["price"], c2["price"]
+            if p1 > 0 and p2 > 0:
+                mid = (p1 + p2) / 2.0
+                diff_pct = abs(p1 - p2) / mid * 100.0
+                if diff_pct <= 0.35:
+                    pair_key = tuple(sorted([c1["name"], c2["name"]]))
+                    if pair_key not in seen_pairs:
+                        seen_pairs.add(pair_key)
+                        is_res = "RESISTANCE" in c1["type"] or "RESISTANCE" in c2["type"]
+                        confluence_clusters.append({
+                            "levels": [c1["name"], c2["name"]],
+                            "label": f"{c1['name']} + {c2['name']}",
+                            "avg_price": _safe_float(mid),
+                            "spread_pct": _safe_float(diff_pct, decimals=3),
+                            "zone_type": "MEGA RESISTANCE" if is_res else "MEGA SUPPORT",
+                        })
+
     return {
         "daily_levels": {
             "pdh": _safe_float(h),
@@ -256,7 +295,8 @@ def _calculate_pivots(daily_df: pd.DataFrame, today_date = None) -> Dict[str, An
             "s2": _safe_float(s2),
             "r3": _safe_float(r3),
             "s3": _safe_float(s3),
-        }
+        },
+        "confluence_clusters": confluence_clusters
     }
 
 
@@ -725,9 +765,10 @@ def get_intraday_analysis(
         clean_period = "1d"
 
     try:
-        # 1. Fetch intraday OHLCV
+        # 1. Fetch intraday OHLCV (auto-expand to 5d for wider intervals so indicators have sufficient bars)
+        fetch_period = "5d" if (clean_interval in ["15m", "30m", "60m", "1h"] and clean_period == "1d") else clean_period
         if clean_interval == "3m":
-            df_1m = get_history(clean_ticker, period=clean_period, interval="1m")
+            df_1m = get_history(clean_ticker, period=fetch_period, interval="1m")
             if not df_1m.empty and len(df_1m) >= 3:
                 df = df_1m.resample("3min").agg({
                     "Open": "first",
@@ -737,9 +778,9 @@ def get_intraday_analysis(
                     "Volume": "sum"
                 }).dropna()
             else:
-                df = get_history(clean_ticker, period=clean_period, interval="5m")
+                df = get_history(clean_ticker, period=fetch_period, interval="5m")
         else:
-            df = get_history(clean_ticker, period=clean_period, interval=clean_interval)
+            df = get_history(clean_ticker, period=fetch_period, interval=clean_interval)
             if df.empty or len(df) < 2:
                 df = get_history(clean_ticker, period="5d", interval=clean_interval)
         
@@ -787,6 +828,22 @@ def get_intraday_analysis(
 
         # 7c. ATR (14) Volatility
         atr_vals = _calculate_atr(df, period=14)
+
+        # 7d. Stochastic Oscillator (14, 3, 3)
+        stoch_low_min = df["Low"].rolling(window=14, min_periods=1).min()
+        stoch_high_max = df["High"].rolling(window=14, min_periods=1).max()
+        stoch_fast_k = 100.0 * ((c_series - stoch_low_min) / np.maximum(stoch_high_max - stoch_low_min, 1e-6))
+        stoch_k_vals = stoch_fast_k.rolling(window=3, min_periods=1).mean().fillna(50.0).values
+        stoch_d_vals = pd.Series(stoch_k_vals).rolling(window=3, min_periods=1).mean().fillna(50.0).values
+
+        # 7e. Bollinger Bands (20, 2σ)
+        bb_sma = c_series.rolling(window=20, min_periods=1).mean()
+        bb_std = c_series.rolling(window=20, min_periods=1).std().fillna(0.0)
+        bb_upper = (bb_sma + 2.0 * bb_std).values
+        bb_lower = (bb_sma - 2.0 * bb_std).values
+
+        # 7f. Volume SMA(20) & Relative Volume (RVOL)
+        vol_sma20 = df["Volume"].rolling(window=20, min_periods=1).mean().fillna(1.0).values
 
         # 8. Volume Profile (VPVR)
         vpvr = _calculate_volume_profile(df, n_bins=25)
@@ -849,6 +906,13 @@ def get_intraday_analysis(
                 "macd": _safe_float(macd_vals[i], decimals=4),
                 "macd_signal": _safe_float(macd_signal_vals[i], decimals=4),
                 "macd_histogram": _safe_float(macd_hist_vals[i], decimals=4),
+                "stoch_k": _safe_float(stoch_k_vals[i], decimals=1),
+                "stoch_d": _safe_float(stoch_d_vals[i], decimals=1),
+                "bb_upper": _safe_float(bb_upper[i]),
+                "bb_middle": _safe_float(bb_sma.iloc[i]),
+                "bb_lower": _safe_float(bb_lower[i]),
+                "rvol": _safe_float(v / max(vol_sma20[i], 1.0), decimals=2),
+                "vol_sma": _safe_float(vol_sma20[i]),
             })
 
         # Headline metrics
@@ -1066,12 +1130,19 @@ def get_intraday_analysis(
                 "risk_regime": risk_regime,
                 "vwap_distance_pct": round(vwap_diff_pct, 2),
                 "checklist": checklist,
+                "bullish_count": sum(1 for c in checklist if c.get("status") == "BULLISH"),
+                "bearish_count": sum(1 for c in checklist if c.get("status") == "BEARISH"),
+                "neutral_count": sum(1 for c in checklist if c.get("status") == "NEUTRAL"),
+                "confidence_pct": round(
+                    (sum(1 for c in checklist if c.get("status") == "BULLISH") / max(1, sum(1 for c in checklist if c.get("status") in ["BULLISH", "BEARISH"]))) * 100
+                ) if any(c.get("status") in ["BULLISH", "BEARISH"] for c in checklist) else 50,
             },
             "circuit_bands": circuit_intel,
             "data_latency": "15-minute delayed snapshot (10s polling interval)",
             "latency_note": "Data source is 15-minute delayed snapshot feed. Polling interval is 10-30s. Level 2 DOM and Time & Sales operate as modeled microstructure.",
             "gap_analysis": gap_intel,
             "trap_detection": trap_intel,
+            "trap_alert": trap_intel,
             "multi_timeframe": mtf_intel,
             "relative_strength": rs_intel,
             "battle_plan": battle_plan,

@@ -490,24 +490,41 @@ def analyze_ticker(ticker, start_date=None, end_date=None):
         if live_q and live_q.get('price') and float(live_q['price']) > 0:
             live_p = float(live_q['price'])
             last_dt = sd.index[-1]
-            if now_dt.date() > last_dt.date():
+            last_bar_date = last_dt.date()
+
+            # Align quote timestamp with ticker local timezone
+            market_time = live_q.get('regularMarketTime')
+            if market_time:
+                is_in = ticker.endswith('.NS') or ticker.endswith('.BO')
+                tz_target = 'Asia/Kolkata' if is_in else 'America/New_York'
+                quote_dt = pd.to_datetime(market_time, unit='s', utc=True).tz_convert(tz_target)
+            else:
+                quote_dt = now_dt
+
+            quote_bar_date = quote_dt.date()
+            open_p = float(live_q.get('open') or live_p)
+            high_p = max(float(live_q.get('dayHigh') or live_p), open_p, live_p)
+            low_p  = min(float(live_q.get('dayLow') or live_p), open_p, live_p)
+            vol    = int(live_q.get('volume') or 0)
+
+            # Only append a new bar if quote represents a strictly newer session day than history
+            if quote_bar_date > last_bar_date:
                 today_bar = pd.DataFrame({
-                    'Open':   [live_q.get('prevClose') or live_p],
-                    'High':   [max(live_q.get('dayHigh') or live_p, live_p)],
-                    'Low':    [min(live_q.get('dayLow') or live_p, live_p)],
+                    'Open':   [open_p],
+                    'High':   [high_p],
+                    'Low':    [low_p],
                     'Close':  [live_p],
-                    'Volume': [live_q.get('volume') or 0],
-                }, index=[now_dt.floor('D')])
+                    'Volume': [vol],
+                }, index=[quote_dt.floor('D')])
                 sd = pd.concat([sd, today_bar])
             else:
-                # Update today's unclosed bar only
+                # Update today's unclosed bar only, preserving true Open and enforcing candle invariants
                 sd.loc[sd.index[-1], 'Close'] = live_p
-                if live_q.get('dayHigh'):
-                    sd.loc[sd.index[-1], 'High'] = max(sd.loc[sd.index[-1], 'High'], float(live_q['dayHigh']))
-                if live_q.get('dayLow'):
-                    sd.loc[sd.index[-1], 'Low'] = min(sd.loc[sd.index[-1], 'Low'], float(live_q['dayLow']))
-                if live_q.get('volume'):
-                    sd.loc[sd.index[-1], 'Volume'] = int(live_q['volume'])
+                current_open = float(sd.loc[sd.index[-1], 'Open']) if 'Open' in sd.columns else open_p
+                sd.loc[sd.index[-1], 'High'] = max(float(sd.loc[sd.index[-1], 'High']), high_p, current_open, live_p)
+                sd.loc[sd.index[-1], 'Low']  = min(float(sd.loc[sd.index[-1], 'Low']), low_p, current_open, live_p)
+                if vol > 0:
+                    sd.loc[sd.index[-1], 'Volume'] = max(int(sd.loc[sd.index[-1], 'Volume']), vol)
     except Exception as e:
         print(f"[ENGINE] Live quote sync skipped: {e}")
 
@@ -582,12 +599,18 @@ def analyze_ticker(ticker, start_date=None, end_date=None):
 
     timeseries_data = []
     for idx, row in chart_df.iterrows():
+        o = round(_scalar(row['Open']), 2) if 'Open' in row and not pd.isna(row['Open']) else round(_scalar(row['Close']), 2)
+        c = round(_scalar(row['Close']), 2)
+        raw_h = round(_scalar(row['High']), 2) if 'High' in row and not pd.isna(row['High']) else c
+        raw_l = round(_scalar(row['Low']), 2) if 'Low' in row and not pd.isna(row['Low']) else c
+        h = max(raw_h, o, c)
+        l = min(raw_l, o, c)
         timeseries_data.append({
             'date':       idx.strftime('%Y-%m-%d'),
-            'open':       round(_scalar(row['Open']),  2),
-            'high':       round(_scalar(row['High']),  2),
-            'low':        round(_scalar(row['Low']),   2),
-            'close':      round(_scalar(row['Close']), 2),
+            'open':       o,
+            'high':       h,
+            'low':        l,
+            'close':      c,
             'volume':     int(_scalar(row['Volume'])),
             'volumeMa20': round(_scalar(row['Volume MA20']), 0) if not pd.isna(row['Volume MA20']) else None,
             'ma20':       round(_scalar(row['20 Day MA']),   2) if not pd.isna(row['20 Day MA'])   else None,

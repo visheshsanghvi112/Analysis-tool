@@ -221,6 +221,14 @@ def get_quote(ticker: str) -> dict:
         volume     = meta.get("regularMarketVolume")
         mkt_cap    = meta.get("marketCap")
 
+        # Extract regular market open (from meta or quote indicators)
+        open_val = meta.get("regularMarketOpen")
+        if open_val is None:
+            quotes = result[0].get("indicators", {}).get("quote", [{}])[0]
+            opens = [x for x in quotes.get("open", []) if x is not None]
+            if opens:
+                open_val = opens[-1]
+
         change = change_pct = None
         if price and prev_close and prev_close != 0:
             change     = round(price - prev_close, 2)
@@ -244,6 +252,7 @@ def get_quote(ticker: str) -> dict:
 
         return {
             "price":      round(price, 2) if price else None,
+            "open":       round(open_val, 2) if open_val is not None else None,
             "prevClose":  round(prev_close, 2) if prev_close else None,
             "dayHigh":    round(day_high, 2) if day_high else None,
             "dayLow":     round(day_low, 2) if day_low else None,

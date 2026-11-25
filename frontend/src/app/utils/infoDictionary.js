@@ -417,5 +417,41 @@ export const INFO_DICTIONARY = {
     what: 'Real-time trade ledger tracking active and closed positions, entry/exit fills, gross P&L, statutory friction, and session win/loss distribution.',
     why: 'Professional trading firms enforce strict execution logging to prevent emotional revenge trading, enforce daily drawdown limits, and maintain risk symmetry.',
     interpretation: 'Review your gross vs net P&L after friction to ensure your average winning trade adequately covers brokerage, exchange turnover, and STT charges.'
+  },
+  block_bulk_deals: {
+    title: 'Institutional Block & Bulk Deals Feed',
+    what: 'Exchange-reported high-value transactions involving large institutional share blocks or ≥0.5% equity stake trades executed via exchange block windows.',
+    why: 'Highlights where institutional funds, promoters, and FIIs are accumulating or distributing large positions.',
+    interpretation: 'Repeated buy-side block deals near support indicate institutional accumulation; large sell-side blocks warn of supply overhang.'
+  },
+  circuit_limits: {
+    title: 'Exchange Circuit Limits & Freeze Bands',
+    what: 'Daily upper and lower price bands enforced by NSE/BSE to curb extreme speculative volatility and disorderly price swings.',
+    why: 'Stocks approaching an upper or lower circuit risk sudden liquidity freezes where orders cannot execute until the band expands or opens.',
+    interpretation: 'Monitor distance to upper/lower circuit; avoid chasing entries within 1–2% of an upper circuit freeze or holding longs near a lower circuit.'
+  },
+  rsi: {
+    title: 'Relative Strength Index (RSI 14)',
+    what: 'A bounded momentum oscillator (0–100) measuring the speed and magnitude of recent upward versus downward price changes over 14 bars.',
+    why: 'Helps detect stretched overbought/oversold intraday conditions and momentum divergences before reversals occur.',
+    interpretation: 'RSI > 70 flags overbought momentum (watch for mean reversion or divergence), while RSI < 30 indicates oversold exhaustion; holding > 50 supports bullish trend structure.'
+  },
+  macd_cross: {
+    title: 'MACD (12, 26, 9) Trend & Momentum',
+    what: 'Moving Average Convergence Divergence comparing 12-period and 26-period EMAs alongside a 9-period signal line and zero-centered histogram.',
+    why: 'Captures both trend direction and shifts in momentum acceleration across intraday timeframes.',
+    interpretation: 'MACD crossing above Signal with expanding green histogram confirms bullish acceleration; negative histogram divergence warns of waning trend strength.'
+  },
+  monte_carlo_portfolio: {
+    title: 'Portfolio Monte Carlo Wealth Engine',
+    what: 'Simulates 1,000 multi-year wealth trajectories incorporating your portfolio\'s weighted return, GARCH/covariance volatility, Student-t fat tails, and monthly SIP contributions.',
+    why: 'Single-point CAGR estimates hide sequence-of-returns risk and drawdowns; percentile cones quantify both realistic upside (P95) and bear-market stress floors (P5).',
+    interpretation: 'Focus on the P50 median curve for baseline planning while stress-testing whether your risk tolerance holds under the P5 downside scenario.'
+  },
+  tax_optimizer: {
+    title: 'Indian Capital Gains & Tax Optimization Desk',
+    what: 'Computes unrealized Short-Term (20% under Sec 111A) and Long-Term (12.5% above ₹1.25 Lakh exemption under Sec 112A) equity tax liabilities under Budget 2024 rules.',
+    why: 'Understanding tenure cutoffs and tax-loss harvesting offsets before March 31 can materially improve net after-tax compounding.',
+    interpretation: 'Use the annual ₹1.25 Lakh LTCG tax-free exemption gauge to harvest eligible gains tax-free and consider harvesting underwater losses to offset realized STCG/LTCG.'
   }
 };

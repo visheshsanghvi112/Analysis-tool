@@ -10,13 +10,15 @@ import {
   Plus, Trash2, RefreshCw, TrendingUp, TrendingDown,
   AlertCircle, Briefcase, ShieldAlert, Search, X,
   Lightbulb, Zap, Target, ArrowDownRight, Sparkles, Wallet,
-  Upload, Flame, Sliders, Layers, Lock, ShieldCheck, Activity, FolderPlus, Edit2,
+  Upload, Flame, Sliders, Layers, Lock, ShieldCheck, Activity, FolderPlus, Edit2, Scale,
 } from 'lucide-react';
 import SmartCapitalAdvisor from './SmartCapitalAdvisor';
 import PortfolioLossRecoveryDesk from './PortfolioLossRecoveryDesk';
 import PortfolioProfitDesk from './PortfolioProfitDesk';
 import PortfolioStressLab from './PortfolioStressLab';
 import PortfolioXRayAnalytics from './PortfolioXRayAnalytics';
+import PortfolioMonteCarloWealth from './PortfolioMonteCarloWealth';
+import PortfolioTaxDesk from './PortfolioTaxDesk';
 import Header from './Header';
 import InfoBadge from './InfoBadge';
 import { API_BASE_URL } from '../config';
@@ -852,15 +854,31 @@ export default function PortfolioTracker() {
   }, [result, runOptimization]);
 
   const applyRebalance = (targetWeights) => {
-    if (!result || !result.holdings) return;
+    if (!result || !result.holdings || !targetWeights) return;
     const totalValue = result.summary.total_value;
     const newRows = rows.map(row => {
       const tickerClean = row.ticker.trim().toUpperCase();
-      const targetWeightObj = targetWeights.find(w => w.ticker === tickerClean);
+      let targetPct = null;
+      if (Array.isArray(targetWeights)) {
+        const item = targetWeights.find(w => w.ticker === tickerClean);
+        if (item) targetPct = item.weight_pct;
+      } else if (typeof targetWeights === 'object') {
+        if (targetWeights[tickerClean] !== undefined) {
+          targetPct = targetWeights[tickerClean];
+        } else {
+          const shortTicker = tickerClean.replace('.NS', '').replace('.BO', '');
+          for (const [k, v] of Object.entries(targetWeights)) {
+            if (k.replace('.NS', '').replace('.BO', '') === shortTicker) {
+              targetPct = v;
+              break;
+            }
+          }
+        }
+      }
+
       const holdingObj = result.holdings.find(h => h.ticker === tickerClean);
-      
-      if (targetWeightObj && holdingObj && holdingObj.live_price > 0) {
-        const targetVal = (targetWeightObj.weight_pct / 100) * totalValue;
+      if (targetPct !== null && holdingObj && holdingObj.live_price > 0) {
+        const targetVal = (Number(targetPct) / 100) * totalValue;
         const targetQty = Math.round(targetVal / holdingObj.live_price);
         return {
           ...row,
@@ -869,9 +887,9 @@ export default function PortfolioTracker() {
       }
       return row;
     });
-    
+
     setRows(newRows);
-    
+
     // Auto re-analyze!
     const validNewRows = newRows.filter(r => r.ticker && +r.qty > 0 && +r.buy_price > 0);
     analyze(validNewRows);
@@ -1361,6 +1379,30 @@ export default function PortfolioTracker() {
                 Macro Stress Lab
               </button>
 
+              <button
+                onClick={() => setActiveTab('monte_carlo')}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'monte_carlo'
+                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
+                    : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                Monte Carlo Wealth
+              </button>
+
+              <button
+                onClick={() => setActiveTab('tax_desk')}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                  activeTab === 'tax_desk'
+                    ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20'
+                    : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+                }`}
+              >
+                <Scale className="h-3.5 w-3.5 text-amber-400" />
+                Capital Gains &amp; Tax
+              </button>
+
               {result.holdings.length >= 2 && (
                 <button
                   onClick={() => setActiveTab('optimizer')}
@@ -1526,6 +1568,35 @@ export default function PortfolioTracker() {
                                     <span className="text-[8px] text-slate-400 uppercase font-bold block mb-0.5">Dividend Yield</span>
                                     <span className="text-[11px] font-bold text-cyan-300">{h.dividend_yield != null ? `${fmt(h.dividend_yield)}%` : '0.00%'}</span>
                                   </div>
+                                </div>
+
+                                {/* Quick Navigation Shortcuts */}
+                                <div className="col-span-1 md:col-span-2 pt-2 flex items-center justify-between flex-wrap gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <a
+                                      href={`/intraday?ticker=${encodeURIComponent(h.ticker)}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-[10px] font-bold flex items-center gap-1 transition"
+                                      title="Open in Intraday Microstructure Terminal"
+                                    >
+                                      <Zap className="h-3 w-3 text-cyan-400" />
+                                      Intraday Trading Desk
+                                    </a>
+                                    <a
+                                      href={`/?ticker=${encodeURIComponent(h.ticker)}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="px-2.5 py-1 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-[10px] font-bold flex items-center gap-1 transition"
+                                      title="Open StockIQ Pro ML Predictions & Deep Memo"
+                                    >
+                                      <Target className="h-3 w-3 text-indigo-400" />
+                                      Deep Stock Research Memo
+                                    </a>
+                                  </div>
+                                  <span className="text-[10px] text-slate-500">
+                                    Sector: <strong className="text-slate-300">{h.sector || 'Diversified'}</strong>
+                                  </span>
                                 </div>
                               </div>
                             </div>
@@ -1856,11 +1927,14 @@ export default function PortfolioTracker() {
             {/* Portfolio X-Ray & Dividends Tab */}
             {activeTab === 'xray' && (
               <PortfolioXRayAnalytics
-                fundamentals={result?.fundamentals_xray}
-                dividendStream={result?.dividend_stream}
-                benchmark={result?.benchmark_comparison}
+                fundamentalsXray={result?.fundamentals_xray || intelDesk?.fundamentals_xray}
+                fundamentals={result?.fundamentals_xray || intelDesk?.fundamentals_xray}
+                dividendStream={result?.dividend_stream || intelDesk?.dividend_stream}
+                benchmarkComparison={result?.benchmark_comparison || intelDesk?.benchmark_comparison}
+                benchmark={result?.benchmark_comparison || intelDesk?.benchmark_comparison}
                 holdings={result?.holdings || []}
                 currencySymbol={s?.currency_symbol || '₹'}
+                onApplyDriftRebalance={applyRebalance}
                 onRebalance={applyRebalance}
               />
             )}
@@ -1907,6 +1981,26 @@ export default function PortfolioTracker() {
                   onRebalance={applyRebalance}
                 />
               </div>
+            )}
+
+            {/* Monte Carlo Wealth Engine Tab */}
+            {activeTab === 'monte_carlo' && (
+              <PortfolioMonteCarloWealth
+                totalValue={result?.summary?.total_value || s.total_value}
+                portfolioRisk={result?.risk || {}}
+                holdings={result?.holdings || []}
+                currencySymbol={s?.currency_symbol || '₹'}
+              />
+            )}
+
+            {/* Capital Gains & Tax Optimizer Tab */}
+            {activeTab === 'tax_desk' && (
+              <PortfolioTaxDesk
+                holdings={result?.holdings || []}
+                totalValue={result?.summary?.total_value || s.total_value}
+                totalCost={result?.summary?.total_cost || s.total_cost}
+                currencySymbol={s?.currency_symbol || '₹'}
+              />
             )}
 
             {/* As of */}
