@@ -19,7 +19,7 @@ export const getApiBaseUrl = () => {
       hostname.startsWith('10.') ||
       hostname.endsWith('.local')
     ) {
-      return 'http://localhost:8000';
+      return `http://${hostname}:8000`;
     }
   }
   return 'https://stock-analysis-backend-seven.vercel.app';

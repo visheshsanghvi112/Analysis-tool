@@ -400,11 +400,13 @@ def get_batch_quotes(tickers: str = Query(..., description="Comma-separated tick
 
 
 @router.get("/fundamentals")
-async def fundamentals(request: Request, ticker: str = Query(..., description="NSE/BSE ticker, e.g. HDFCBANK.NS")):
+def fundamentals(request: Request, ticker: str = Query(..., description="NSE/BSE ticker, e.g. HDFCBANK.NS")):
     """
     Returns deep fundamental data for long-term investors.
     """
     ticker_clean = ticker.strip().upper()
+    if not re.match(r'^\^?[A-Z0-9&.=-]{1,20}(\.NS|\.BO)?$', ticker_clean):
+        raise HTTPException(status_code=400, detail="Invalid ticker format")
     data = get_fundamentals_data(ticker_clean)
     if not data:
         raise HTTPException(
@@ -424,10 +426,15 @@ def get_ticker_sync_status():
 
 
 @router.post("/tickers/sync")
-def trigger_ticker_sync(force: bool = Query(True, description="Force sync immediately")):
+@limiter.limit("5/minute")
+def trigger_ticker_sync(request: Request, force: bool = Query(True, description="Force sync immediately")):
     """
     Triggers an on-demand check and ingestion of newly listed stocks from NSE and BSE.
     """
+    import os
+    admin_key = os.getenv("ADMIN_API_KEY")
+    if admin_key and request.headers.get("x-admin-key") != admin_key:
+        raise HTTPException(status_code=403, detail="Unauthorized")
     from services.ticker_manager import sync_latest_listings_if_needed
     return sync_latest_listings_if_needed(force=force, min_interval_hours=48)
 

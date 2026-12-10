@@ -1,10 +1,11 @@
 import math
 import random
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 from scipy.optimize import minimize
 from fastapi import APIRouter, Query, HTTPException, Request
 
@@ -48,10 +49,10 @@ class Holding(BaseModel):
         return data
 
 class PortfolioRequest(BaseModel):
-    holdings: List[Holding]
+    holdings: List[Holding] = Field(..., min_length=1, max_length=100)
 
 class CapitalAllocatorRequest(BaseModel):
-    holdings: List[Holding]
+    holdings: List[Holding] = Field(..., min_length=1, max_length=100)
     floating_capital: float          # INR available to invest
     horizon_days: int                # Investment horizon in days
     mode: Optional[str] = "recovery"  # "recovery" or "market_buys"
@@ -289,46 +290,65 @@ def analyze_portfolio(req: PortfolioRequest):
     if len(req.holdings) > 15:
         raise HTTPException(status_code=400, detail="Max 15 holdings supported")
 
-    # ── Step 1: fetch live prices & day changes ────────────────────────────
+    # ── Step 1 & 3: fetch quote, info, and 1y history in parallel across holdings & benchmark ──
+    def _fetch_holding_bundle(h_obj):
+        sym = h_obj.ticker.strip().upper()
+        with ThreadPoolExecutor(max_workers=3) as inner:
+            fq = inner.submit(get_quote, sym)
+            fi = inner.submit(get_info, sym)
+            fh = inner.submit(get_history, sym, period="1y")
+            try:
+                q_res = fq.result() or {}
+            except Exception:
+                q_res = {}
+            try:
+                i_res = fi.result() or {}
+            except Exception:
+                i_res = {}
+            try:
+                h_res = fh.result()
+            except Exception:
+                h_res = None
+        return sym, q_res, i_res, h_res
+
+    is_portfolio_us = all(not (h.ticker or "").endswith(".NS") and not (h.ticker or "").endswith(".BO") for h in req.holdings) if req.holdings else False
+    bench_sym = "^GSPC" if is_portfolio_us else "^NSEI"
+
+    with ThreadPoolExecutor(max_workers=min(len(req.holdings) + 1, 12)) as pool:
+        holding_futures = [pool.submit(_fetch_holding_bundle, h) for h in req.holdings]
+        nifty_future = pool.submit(get_history, "^NSEI", period="1y")
+        bench_future = pool.submit(get_history, bench_sym, period="1y") if bench_sym != "^NSEI" else nifty_future
+        fetched_bundles = [f.result() for f in holding_futures]
+        try:
+            nifty_df = nifty_future.result()
+        except Exception as e:
+            print(f"[PORTFOLIO] Failed to fetch Nifty benchmark: {e}")
+            nifty_df = None
+        try:
+            us_bench_df = bench_future.result() if bench_sym != "^NSEI" else nifty_df
+        except Exception:
+            us_bench_df = None
+
     holdings_out = []
     total_cost   = 0.0
     total_value  = 0.0
     total_day_pnl = 0.0
+    returns_map  = {}
+    history_map  = {}
 
-    for h in req.holdings:
-        tk = h.ticker.strip().upper()
-        company_name = tk
-        high_52w = None
-        low_52w = None
-        price_date = ""
-        day_chg = 0.0
-        day_chg_pct = 0.0
-        pe_val = None
-        pb_val = None
-        roe_val = None
-        div_yield_val = 0.0
+    for h, (tk, q, info, df) in zip(req.holdings, fetched_bundles):
+        live_px = float(q.get("price") or h.buy_price)
+        company_name = q.get("longName") or tk
+        high_52w = q.get("fiftyTwoWeekHigh")
+        low_52w = q.get("fiftyTwoWeekLow")
+        price_date = q.get("price_date") or ""
+        day_chg = float(q.get("change") or 0.0)
+        day_chg_pct = float(q.get("changePct") or 0.0)
 
-        try:
-            q = get_quote(tk) or {}
-            live_px = float(q.get("price") or h.buy_price)
-            company_name = q.get("longName") or tk
-            high_52w = q.get("fiftyTwoWeekHigh")
-            low_52w = q.get("fiftyTwoWeekLow")
-            price_date = q.get("price_date") or ""
-            day_chg = float(q.get("change") or 0.0)
-            day_chg_pct = float(q.get("changePct") or 0.0)
-        except Exception:
-            live_px = h.buy_price
-
-        # Fundamental metrics from info
-        try:
-            info = get_info(tk) or {}
-            pe_val = info.get("trailingPE")
-            pb_val = info.get("priceToBook")
-            roe_val = info.get("returnOnEquity")
-            div_yield_val = info.get("dividendYield") or 0.0
-        except Exception:
-            pass
+        pe_val = info.get("trailingPE")
+        pb_val = info.get("priceToBook")
+        roe_val = info.get("returnOnEquity")
+        div_yield_val = info.get("dividendYield") or 0.0
 
         cost        = h.qty * h.buy_price
         curr_val    = h.qty * live_px
@@ -341,6 +361,26 @@ def analyze_portfolio(req: PortfolioRequest):
         sector      = SECTOR_MAP.get(raw_symbol, "Other")
         is_holding_us = not tk.endswith(".NS") and not tk.endswith(".BO") and not tk.startswith("^")
         curr_sym    = "$" if is_holding_us else "₹"
+
+        if high_52w is None:
+            high_52w = round(live_px, 2)
+        if low_52w is None:
+            low_52w = round(live_px, 2)
+        try:
+            if df is not None and not df.empty and len(df) > 30:
+                if high_52w == round(live_px, 2):
+                    high_52w = round(float(df["High"].max()), 2)
+                if low_52w == round(live_px, 2):
+                    low_52w = round(float(df["Low"].min()), 2)
+                r = df["Close"].pct_change().dropna()
+                returns_map[tk] = r
+                wk = df["Close"].resample("W").last().dropna()
+                history_map[tk] = [
+                    {"date": str(d.date()), "price": round(float(v), 2)}
+                    for d, v in wk.items()
+                ]
+        except Exception:
+            pass
 
         holdings_out.append({
             "ticker":        tk,
@@ -375,45 +415,12 @@ def analyze_portfolio(req: PortfolioRequest):
     for h in holdings_out:
         h["weight_pct"] = round(h["curr_value"] / total_value * 100, 2) if total_value > 0 else 0.0
 
-    # ── Step 3: 1-year returns for risk calculations ──────────────────────
-    returns_map  = {}
-    history_map  = {}
-
-    for h in holdings_out:
-        if h["high_52w"] is None:
-            h["high_52w"] = h["live_price"]
-        if h["low_52w"] is None:
-            h["low_52w"] = h["live_price"]
-        try:
-            df = get_history(h["ticker"], period="1y")
-            if df is not None and not df.empty and len(df) > 30:
-                if h["high_52w"] == h["live_price"]:
-                    h["high_52w"] = round(float(df["High"].max()), 2)
-                if h["low_52w"] == h["live_price"]:
-                    h["low_52w"]  = round(float(df["Low"].min()), 2)
-                r = df["Close"].pct_change().dropna()
-                returns_map[h["ticker"]]  = r
-                # Weekly-sampled close for equity curve
-                wk = df["Close"].resample("W").last().dropna()
-                history_map[h["ticker"]] = [
-                    {"date": str(d.date()), "price": round(float(v), 2)}
-                    for d, v in wk.items()
-                ]
-        except Exception:
-            pass
-
-    # Fetch Nifty 50 benchmark history
-    nifty_df = None
-    try:
-        nifty_df = get_history("^NSEI", period="1y")
-        if nifty_df is not None and not nifty_df.empty and len(nifty_df) > 30:
-            wk = nifty_df["Close"].resample("W").last().dropna()
-            history_map["NIFTY50"] = [
-                {"date": str(d.date()), "price": round(float(v), 2)}
-                for d, v in wk.items()
-            ]
-    except Exception as e:
-        print(f"[PORTFOLIO] Failed to fetch Nifty benchmark: {e}")
+    if nifty_df is not None and not nifty_df.empty and len(nifty_df) > 30:
+        wk = nifty_df["Close"].resample("W").last().dropna()
+        history_map["NIFTY50"] = [
+            {"date": str(d.date()), "price": round(float(v), 2)}
+            for d, v in wk.items()
+        ]
 
     # ── Step 4: portfolio-level risk ──────────────────────────────────────
     portfolio_risk = {}
@@ -437,21 +444,27 @@ def analyze_portfolio(req: PortfolioRequest):
             var_99      = round(-z99 * port_std * total_value, 2)
             ann_vol     = round(port_std * np.sqrt(252) * 100, 2)
 
+            is_portfolio_us = all(not (h.ticker or "").endswith(".NS") and not (h.ticker or "").endswith(".BO") for h in req.holdings) if req.holdings else False
+            portfolio_curr_sym = "$" if is_portfolio_us else "₹"
+
             # Portfolio daily return series
             port_ret    = ret_df @ weights
-            rf_daily    = 0.065 / 252
-            sharpe      = float((port_ret.mean() - rf_daily) / (port_ret.std() + 1e-9) * np.sqrt(252))
+            rf_rate_port = 0.045 if is_portfolio_us else 0.065
+            rf_daily    = rf_rate_port / 252
+            port_ret_std = float(port_ret.std()) if len(port_ret) > 1 else 0.0
+            sharpe      = float((port_ret.mean() - rf_daily) / port_ret_std * np.sqrt(252)) if port_ret_std > 1e-12 else 0.0
 
-            # Beta calculation relative to Nifty 50
+            # Beta calculation relative to market benchmark (S&P 500 for US, Nifty 50 for IN)
             beta = 1.0
             try:
-                if nifty_df is not None and not nifty_df.empty:
-                    nifty_ret = nifty_df["Close"].pct_change().dropna()
-                    combined = pd.DataFrame({"port": port_ret, "nifty": nifty_ret}).dropna()
+                bench_df = us_bench_df if is_portfolio_us else nifty_df
+                if bench_df is not None and not bench_df.empty:
+                    bench_ret = bench_df["Close"].pct_change().dropna()
+                    combined = pd.DataFrame({"port": port_ret, "bench": bench_ret}).dropna()
                     if len(combined) > 10:
                         cov = float(combined.cov().values[0, 1])
-                        nifty_var = float(combined["nifty"].var())
-                        beta = round(cov / (nifty_var + 1e-9), 3)
+                        bench_var = float(combined["bench"].var())
+                        beta = round(cov / bench_var, 3) if bench_var > 1e-12 else 1.0
             except Exception as e:
                 print(f"[PORTFOLIO] Failed to compute Beta: {e}")
 
@@ -461,15 +474,12 @@ def analyze_portfolio(req: PortfolioRequest):
             dd          = (cum - roll_max) / roll_max
             max_dd      = round(float(dd.min() * 100), 2)
 
-            # Correlation matrix
+            # Correlation matrix (sanitize NaN/Inf from zero-variance assets)
             corr        = ret_df.corr().round(3)
             corr_list   = [
-                {"a": a, "b": b, "corr": float(corr.loc[a, b])}
+                {"a": a, "b": b, "corr": _safe_float(corr.loc[a, b], 3) if _safe_float(corr.loc[a, b], 3) is not None else 0.0}
                 for a in corr.index for b in corr.columns
             ]
-
-            is_portfolio_us = all(not (h.ticker or "").endswith(".NS") and not (h.ticker or "").endswith(".BO") for h in req.holdings) if req.holdings else False
-            portfolio_curr_sym = "$" if is_portfolio_us else "₹"
 
             portfolio_risk = {
                 "ann_volatility_pct":  _safe_float(ann_vol),
@@ -493,10 +503,11 @@ def analyze_portfolio(req: PortfolioRequest):
             r  = returns_map[tk]
             rf_rate_holding = 0.045 if is_portfolio_us else 0.065
             rf = rf_rate_holding / 252
-            sharpe = float((r.mean() - rf) / (r.std() + 1e-9) * np.sqrt(252))
-            vol    = round(float(r.std() * np.sqrt(252) * 100), 2)
-            var95  = round(-1.645 * float(r.std()) * total_value, 2)
-            var99  = round(-2.326 * float(r.std()) * total_value, 2)
+            r_std = float(r.std()) if len(r) > 1 else 0.0
+            sharpe = float((r.mean() - rf) / r_std * np.sqrt(252)) if r_std > 1e-12 else 0.0
+            vol    = round(float(r_std * np.sqrt(252) * 100), 2)
+            var95  = round(-1.645 * float(r_std) * total_value, 2)
+            var99  = round(-2.326 * float(r_std) * total_value, 2)
             portfolio_risk = {
                 "ann_volatility_pct": _safe_float(vol),
                 "var_95":             _safe_float(var95),
@@ -827,8 +838,9 @@ def optimize_portfolio(req: PortfolioRequest):
     sim_results = []
     all_weights = []
     
+    rng = np.random.default_rng(42)
     for _ in range(num_portfolios):
-        w = np.random.random(len(tickers))
+        w = rng.random(len(tickers))
         w = w / np.sum(w)
         all_weights.append(w)
         ret, vol, sharpe = portfolio_performance(w)
@@ -1005,7 +1017,7 @@ def get_monte_carlo(
         paths = np.zeros((M, N + 1))
         paths[:, 0] = last_price
 
-        np.random.seed(42)  # For reproducible institutional comparisons
+        rng = np.random.default_rng(42)  # Thread-safe local RNG for reproducible comparisons
 
         if mode_clean == "bootstrap" and len(log_returns) >= 15:
             # ── Non-Parametric Historical Bootstrap ─────────────────────────────
@@ -1013,7 +1025,7 @@ def get_monte_carlo(
             # naturally preserving real-world fat tails, skewness, and jump shocks.
             hist_rets_arr = log_returns.values
             for t in range(1, N + 1):
-                rand_indices = np.random.randint(0, len(hist_rets_arr), size=M)
+                rand_indices = rng.integers(0, len(hist_rets_arr), size=M)
                 step_returns = hist_rets_arr[rand_indices]
                 paths[:, t] = paths[:, t - 1] * np.exp(step_returns)
         else:
@@ -1025,7 +1037,7 @@ def get_monte_carlo(
             df_t = 5
             scale_t = np.sqrt((df_t - 2.0) / df_t)
             for t in range(1, N + 1):
-                t_shocks = np.random.standard_t(df=df_t, size=M) * scale_t
+                t_shocks = rng.standard_t(df=df_t, size=M) * scale_t
                 paths[:, t] = paths[:, t - 1] * np.exp(mu_daily_shrunk + sigma_daily * t_shocks)
 
         # Percentiles over time for the fan chart
@@ -1189,18 +1201,45 @@ def portfolio_intelligence_desk(req: PortfolioRequest):
 
     is_portfolio_us = all(not (h.ticker or "").endswith(".NS") and not (h.ticker or "").endswith(".BO") for h in req.holdings)
     curr_sym = "$" if is_portfolio_us else "₹"
+    benchmark_sym = "^GSPC" if is_portfolio_us else "^NSEI"
 
-    for h in req.holdings:
-        tk = h.ticker.strip().upper()
+    def _fetch_desk_holding(h_obj):
+        tk = h_obj.ticker.strip().upper()
         if not tk:
-            continue
+            return None
+        with ThreadPoolExecutor(max_workers=3) as inner:
+            fq = inner.submit(get_quote, tk)
+            fh = inner.submit(get_history, tk, period="1y")
+            fi = inner.submit(get_info, tk)
+            try:
+                q_res = fq.result() or {}
+            except Exception:
+                q_res = {}
+            try:
+                df_res = fh.result()
+            except Exception:
+                df_res = None
+            try:
+                info_res = fi.result() or {}
+            except Exception:
+                info_res = {}
+        return h_obj, tk, q_res, df_res, info_res
+
+    with ThreadPoolExecutor(max_workers=min(len(req.holdings) + 1, 12)) as pool:
+        desk_futures = [pool.submit(_fetch_desk_holding, h) for h in req.holdings]
+        bench_future = pool.submit(get_history, benchmark_sym, period="1y")
+        fetched_items = [f.result() for f in desk_futures]
         try:
-            q = get_quote(tk) or {}
-            live_px = float(q.get("price") or h.buy_price)
-            company_name = q.get("name") or tk
+            bench_df = bench_future.result()
         except Exception:
-            live_px = h.buy_price
-            company_name = tk
+            bench_df = None
+
+    for item in fetched_items:
+        if item is None:
+            continue
+        h, tk, q, df, info = item
+        live_px = float(q.get("price") or h.buy_price)
+        company_name = q.get("name") or q.get("longName") or tk
 
         cost = float(h.qty) * float(h.buy_price)
         val = float(h.qty) * float(live_px)
@@ -1209,15 +1248,6 @@ def portfolio_intelligence_desk(req: PortfolioRequest):
 
         total_val += val
         total_cost += cost
-
-        # Fetch 1y history & info for quantitative diagnostics
-        df = None
-        info = None
-        try:
-            df = get_history(tk, period="1y")
-            info = get_info(tk) or {}
-        except Exception:
-            pass
 
         sector = (info.get("sector") if info else None) or SECTOR_MAP.get(tk.replace(".NS","").replace(".BO",""), "Diversified")
 
@@ -1252,14 +1282,6 @@ def portfolio_intelligence_desk(req: PortfolioRequest):
 
     # Sort alpha harvests: highest gain % first
     alpha_harvests.sort(key=lambda x: x["profit_pct"], reverse=True)
-
-    # Compute macro stress and HHI concentration
-    benchmark_sym = "^GSPC" if is_portfolio_us else "^NSEI"
-    bench_df = None
-    try:
-        bench_df = get_history(benchmark_sym, period="1y")
-    except Exception:
-        pass
 
     macro_audit = evaluate_macro_stress_and_concentration(holdings_processed, total_val, bench_df)
 

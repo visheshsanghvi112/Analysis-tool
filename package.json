@@ -1,0 +1,11 @@
+{
+  "name": "stockiq-pro",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix frontend run dev",
+    "dev:backend": "cd backend && .venv/bin/uvicorn main:app --reload --port 8000",
+    "build": "npm --prefix frontend run build",
+    "lint": "npm --prefix frontend run lint",
+    "test:backend": "cd backend && .venv/bin/pytest tests/ -n auto --dist loadfile -v"
+  }
+}

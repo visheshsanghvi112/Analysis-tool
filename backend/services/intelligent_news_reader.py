@@ -6,9 +6,12 @@
 import sys
 import os
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from typing import Dict, List, Any, Optional
 import feedparser
+import requests
 
 # Add vendored scrapling to path
 vendor_scrapling_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'vendor', 'scrapling'))
@@ -142,6 +145,39 @@ class IntelligentNewsReader:
     def __init__(self):
         self.cache = {}
         self.cache_ttl = timedelta(minutes=10)
+        self._cache_lock = threading.Lock()
+        self._feed_cache: Dict[str, tuple[list, datetime]] = {}
+        self._feed_cache_ttl = timedelta(minutes=5)
+        self._thread_local = threading.local()
+
+    def _get_rss_session(self) -> requests.Session:
+        sess = getattr(self._thread_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            sess.headers.update({
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            })
+            self._thread_local.session = sess
+        return sess
+
+    def _fetch_rss_entries(self, url: str, timeout: float = 4.5, use_feed_cache: bool = False) -> list:
+        """Fetches & parses an RSS feed with a strict HTTP timeout and optional shared feed cache."""
+        if use_feed_cache:
+            with self._cache_lock:
+                cached = self._feed_cache.get(url)
+                if cached is not None and (datetime.now() - cached[1]) < self._feed_cache_ttl:
+                    return cached[0]
+        try:
+            resp = self._get_rss_session().get(url, timeout=timeout)
+            resp.raise_for_status()
+            feed = feedparser.parse(resp.content)
+            entries = list(getattr(feed, "entries", []) or [])
+        except Exception:
+            entries = []
+        if use_feed_cache:
+            with self._cache_lock:
+                self._feed_cache[url] = (entries, datetime.now())
+        return entries
 
     def _resolve_company_search_terms(self, ticker: str, company_name: Optional[str] = None) -> tuple[str, List[str]]:
         """
@@ -706,11 +742,12 @@ class IntelligentNewsReader:
         ticker_clean = ticker.replace('.NS', '').replace('.BO', '').upper()
         cache_key = f"{ticker_clean}_{company_name or ''}"
 
-        # Check in-memory cache (8 min TTL)
-        if cache_key in self.cache:
-            cached_data, timestamp = self.cache[cache_key]
-            if datetime.now() - timestamp < self.cache_ttl:
-                return cached_data
+        # Check in-memory cache (10 min TTL)
+        with self._cache_lock:
+            if cache_key in self.cache:
+                cached_data, timestamp = self.cache[cache_key]
+                if datetime.now() - timestamp < self.cache_ttl:
+                    return cached_data
 
         # Determine targeted company search terms
         clean_name, search_terms = self._resolve_company_search_terms(ticker, company_name)
@@ -728,15 +765,40 @@ class IntelligentNewsReader:
         gl_param = "US" if is_us else "IN"
         ceid_param = "US:en" if is_us else "IN:en"
 
-        # ── 1. Google News Live Search (Strictly restricted to 15 days via when:15d) ──
+        # ── 1 & 2. Fetch Google News + Specialized Financial Feeds in Parallel ──
+        gnews_jobs = []
         for term in search_terms[:2]:
-            try:
-                # Add 'when:15d' directly to search query to restrict server-side to 15 days
-                query_encoded = quote_plus(f"{term} {query_suffix} when:15d")
-                search_url = f"https://news.google.com/rss/search?q={query_encoded}&hl={hl_param}&gl={gl_param}&ceid={ceid_param}"
-                feed = feedparser.parse(search_url)
+            query_encoded = quote_plus(f"{term} {query_suffix} when:15d")
+            search_url = f"https://news.google.com/rss/search?q={query_encoded}&hl={hl_param}&gl={gl_param}&ceid={ceid_param}"
+            gnews_jobs.append((term, search_url))
 
-                for entry in feed.entries[:14]:
+        gnews_entries_by_term: Dict[str, list] = {}
+        fin_entries_by_name: Dict[str, list] = {}
+
+        with ThreadPoolExecutor(max_workers=len(gnews_jobs) + len(LIVE_FINANCIAL_FEEDS)) as rss_pool:
+            gnews_futs = {
+                term: rss_pool.submit(self._fetch_rss_entries, url, 4.5, False)
+                for term, url in gnews_jobs
+            }
+            fin_futs = {
+                feed_name: rss_pool.submit(self._fetch_rss_entries, feed_url, 4.5, True)
+                for feed_name, feed_url in LIVE_FINANCIAL_FEEDS
+            }
+            for term, fut in gnews_futs.items():
+                try:
+                    gnews_entries_by_term[term] = fut.result()
+                except Exception:
+                    gnews_entries_by_term[term] = []
+            for feed_name, fut in fin_futs.items():
+                try:
+                    fin_entries_by_name[feed_name] = fut.result()
+                except Exception:
+                    fin_entries_by_name[feed_name] = []
+
+        # Process Google News entries (Strictly restricted to 15 days via when:15d)
+        for term, _ in gnews_jobs:
+            try:
+                for entry in gnews_entries_by_term.get(term, [])[:14]:
                     title = self._clean_text(entry.get('title', ''))
                     if not title or title.lower() in seen_titles:
                         continue
@@ -783,11 +845,10 @@ class IntelligentNewsReader:
             except Exception as e:
                 print(f"Error reading Google News for {term}: {e}")
 
-        # ── 2. Specialized Financial Feeds (Moneycontrol, ET, LiveMint) ──
-        for feed_name, feed_url in LIVE_FINANCIAL_FEEDS:
+        # Process Specialized Financial Feeds (Moneycontrol, ET, LiveMint, Business Standard, NDTV Profit)
+        for feed_name, _ in LIVE_FINANCIAL_FEEDS:
             try:
-                feed = feedparser.parse(feed_url)
-                for entry in feed.entries[:15]:
+                for entry in fin_entries_by_name.get(feed_name, [])[:15]:
                     title = self._clean_text(entry.get('title', ''))
                     summary = self._clean_text(entry.get('summary', ''))
                     full_text = (title + " " + summary).lower()
@@ -891,34 +952,35 @@ class IntelligentNewsReader:
                 'summary': f"Zero live news stories detected for {ticker_clean} within the strict 15-day window. Reliance on technical price levels recommended.",
                 'last_updated': datetime.now().isoformat()
             }
-            self.cache[cache_key] = (result, datetime.now())
+            with self._cache_lock:
+                self.cache[cache_key] = (result, datetime.now())
             return result
 
         # ── 3. Parallel Deep Article Reading via Scrapling Stealth Engine ──
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-
         deep_candidates = [
             art for art in collected_articles
             if art.get('link') and art['link'].startswith('http')
         ][:5]
 
         if deep_candidates and scrapling_client:
+            executor = ThreadPoolExecutor(max_workers=min(len(deep_candidates), 5))
             try:
-                with ThreadPoolExecutor(max_workers=min(len(deep_candidates), 5)) as executor:
-                    future_to_art = {
-                        executor.submit(self._deep_read_article_body, art['link']): art
-                        for art in deep_candidates
-                    }
-                    for future in as_completed(future_to_art, timeout=4.0):
-                        art = future_to_art[future]
-                        try:
-                            body = future.result()
-                            if body:
-                                art['deep_body'] = body
-                        except Exception:
-                            pass
+                future_to_art = {
+                    executor.submit(self._deep_read_article_body, art['link']): art
+                    for art in deep_candidates
+                }
+                for future in as_completed(future_to_art, timeout=4.0):
+                    art = future_to_art[future]
+                    try:
+                        body = future.result()
+                        if body:
+                            art['deep_body'] = body
+                    except Exception:
+                        pass
             except Exception:
                 pass
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
 
         all_text_corpus = []
         for art in collected_articles:
@@ -1028,13 +1090,12 @@ class IntelligentNewsReader:
             'last_updated': datetime.now().isoformat()
         }
 
-        # Bound cache to max 120 entries
-        if len(self.cache) > 120:
-            for k in list(self.cache.keys())[:25]:
-                self.cache.pop(k, None)
-
-        # Cache result
-        self.cache[cache_key] = (final_response, datetime.now())
+        # Bound cache to max 120 entries & cache result thread-safely
+        with self._cache_lock:
+            if len(self.cache) > 120:
+                for k in list(self.cache.keys())[:25]:
+                    self.cache.pop(k, None)
+            self.cache[cache_key] = (final_response, datetime.now())
         return final_response
 
 

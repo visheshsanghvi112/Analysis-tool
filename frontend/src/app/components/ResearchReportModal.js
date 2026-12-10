@@ -33,14 +33,22 @@ export default function ResearchReportModal({ isOpen, onClose, ticker }) {
     let isMounted = true;
     setLoading(true);
 
-    // Fetch live quote, fundamentals, valuation, risk metrics, technical analysis, ETF analysis, and committee desk
+    const isKnownETF = [
+      'BEES', 'MON100', 'MONQ50', 'MAFANG', 'CPSEETF', 'GOLDETF', 'LIQUIDBEES', 'SILVERBEES',
+      'ITBEES', 'SETFNN50', 'KOTAKNV20', 'MID150BEES', 'JUNIORBEES', 'HDFCNIFTY', 'ICICINIFTY', 'NIFTYETF',
+      'SPY', 'QQQ', 'VOO', 'IVV', 'VTI', 'IWM', 'DIA', 'GLD', 'SLV'
+    ].some(k => ticker.toUpperCase().includes(k));
+
+    // Fetch live quote, fundamentals, valuation, risk metrics, technical analysis, ETF analysis (when ETF), and committee desk
     Promise.all([
       fetch(`${API_BASE_URL}/api/live?ticker=${encodeURIComponent(ticker)}`).then(r => r.ok ? r.json() : null).catch(() => null),
       fetch(`${API_BASE_URL}/api/valuation?ticker=${encodeURIComponent(ticker)}`).then(r => r.ok ? r.json() : null).catch(() => null),
       fetch(`${API_BASE_URL}/api/fundamentals?ticker=${encodeURIComponent(ticker)}`).then(r => r.ok ? r.json() : null).catch(() => null),
       fetch(`${API_BASE_URL}/api/portfolio-metrics?ticker=${encodeURIComponent(ticker)}`).then(r => r.ok ? r.json() : null).catch(() => null),
       fetch(`${API_BASE_URL}/api/analyze?ticker=${encodeURIComponent(ticker)}`).then(r => r.ok ? r.json() : null).catch(() => null),
-      fetch(`${API_BASE_URL}/api/etf-analysis?ticker=${encodeURIComponent(ticker)}`).then(r => r.ok ? r.json() : null).catch(() => null),
+      isKnownETF
+        ? fetch(`${API_BASE_URL}/api/etf-analysis?ticker=${encodeURIComponent(ticker)}`).then(r => r.ok ? r.json() : null).catch(() => null)
+        : Promise.resolve(null),
       fetch(`${API_BASE_URL}/api/desk/evaluate/${encodeURIComponent(ticker)}`).then(r => r.ok ? r.json() : null).catch(() => null),
     ]).then(([quote, valuation, fundamentals, riskMetrics, analysis, etfAnalysis, desk]) => {
       if (!isMounted) return;
@@ -78,6 +86,7 @@ export default function ResearchReportModal({ isOpen, onClose, ticker }) {
   const q = data?.quote || {};
   const v = data?.valuation || {};
   const f = data?.fundamentals || {};
+  const ratios = f.ratios || {};
   const rm = data?.riskMetrics?.risk_metrics || {};
   const mm = data?.riskMetrics?.market_metrics || {};
   const sum = data?.analysis?.summary || {};
@@ -150,7 +159,7 @@ export default function ResearchReportModal({ isOpen, onClose, ticker }) {
                 )}
               </div>
               <p className="text-xs text-slate-400 print:text-slate-600 mt-1">
-                Exchange: {ticker.endsWith('.NS') ? 'National Stock Exchange (NSE)' : ticker.endsWith('.BO') ? 'Bombay Stock Exchange (BSE)' : 'Global'} · Currency: INR
+                Exchange: {ticker.endsWith('.NS') ? 'National Stock Exchange (NSE)' : ticker.endsWith('.BO') ? 'Bombay Stock Exchange (BSE)' : 'Global'} · Currency: {q.currency || (isUS ? 'USD' : 'INR')}
               </p>
             </div>
             <div className="text-right">
@@ -197,10 +206,10 @@ export default function ResearchReportModal({ isOpen, onClose, ticker }) {
                   <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.06] print:border-slate-300">
                     <span className="text-[10px] text-slate-400 uppercase font-semibold block mb-1">DCF Fair Value</span>
                     <span className="text-xl font-bold text-white print:text-black">
-                      {v.fair_value ? `${currSym}${v.fair_value.toLocaleString(loc)}` : '—'}
+                      {v.fair_value != null ? `${currSym}${v.fair_value.toLocaleString(loc)}` : '—'}
                     </span>
                     <span className={`text-xs block mt-1 font-semibold ${(v.upside_downside || 0) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                      {(v.upside_downside || 0) >= 0 ? '+' : ''}{v.upside_downside ? v.upside_downside.toFixed(1) : '—'}% Fair Value Gap
+                      {v.upside_downside != null ? `${v.upside_downside >= 0 ? '+' : ''}${v.upside_downside.toFixed(1)}% Fair Value Gap` : (v.valuation_status || 'Unavailable')}
                     </span>
                   </div>
                 )}
@@ -275,23 +284,23 @@ export default function ResearchReportModal({ isOpen, onClose, ticker }) {
                     <div className="space-y-2.5 text-xs">
                       <div className="flex justify-between py-1 border-b border-white/[0.04] print:border-slate-200">
                         <span className="text-slate-400 print:text-slate-600">Trailing P/E</span>
-                        <span className="font-bold text-white print:text-black">{f.trailingPE ? f.trailingPE.toFixed(2) : '—'}</span>
+                        <span className="font-bold text-white print:text-black">{(ratios.pe_ratio ?? f.trailingPE) != null ? Number(ratios.pe_ratio ?? f.trailingPE).toFixed(2) : '—'}</span>
                       </div>
                       <div className="flex justify-between py-1 border-b border-white/[0.04] print:border-slate-200">
                         <span className="text-slate-400 print:text-slate-600">Price to Book</span>
-                        <span className="font-bold text-white print:text-black">{f.priceToBook ? f.priceToBook.toFixed(2) : '—'}</span>
+                        <span className="font-bold text-white print:text-black">{(ratios.pb_ratio ?? f.priceToBook) != null ? Number(ratios.pb_ratio ?? f.priceToBook).toFixed(2) : '—'}</span>
                       </div>
                       <div className="flex justify-between py-1 border-b border-white/[0.04] print:border-slate-200">
                         <span className="text-slate-400 print:text-slate-600">Return on Equity</span>
-                        <span className="font-bold text-white print:text-black">{f.returnOnEquity ? `${(f.returnOnEquity * 100).toFixed(2)}%` : '—'}</span>
+                        <span className="font-bold text-white print:text-black">{(ratios.roe ?? f.returnOnEquity) != null ? `${(Number(ratios.roe ?? f.returnOnEquity) * 100).toFixed(2)}%` : '—'}</span>
                       </div>
                       <div className="flex justify-between py-1 border-b border-white/[0.04] print:border-slate-200">
                         <span className="text-slate-400 print:text-slate-600">Profit Margin</span>
-                        <span className="font-bold text-white print:text-black">{f.profitMargins ? `${(f.profitMargins * 100).toFixed(2)}%` : '—'}</span>
+                        <span className="font-bold text-white print:text-black">{(ratios.profit_margins ?? f.profitMargins) != null ? `${(Number(ratios.profit_margins ?? f.profitMargins) * 100).toFixed(2)}%` : '—'}</span>
                       </div>
                       <div className="flex justify-between py-1">
                         <span className="text-slate-400 print:text-slate-600">Debt to Equity</span>
-                        <span className="font-bold text-white print:text-black">{f.debtToEquity ? (f.debtToEquity / 100).toFixed(2) : '—'}</span>
+                        <span className="font-bold text-white print:text-black">{(ratios.debt_to_equity ?? f.debtToEquity) != null ? (Number(ratios.debt_to_equity ?? f.debtToEquity) / 100).toFixed(2) : '—'}</span>
                       </div>
                     </div>
                   </div>
@@ -414,9 +423,16 @@ export default function ResearchReportModal({ isOpen, onClose, ticker }) {
                         Skeptic Adversary (Bear Red-Team)
                       </span>
                       <div className="space-y-1 text-[11px] text-slate-300 print:text-slate-800">
-                        {desk.risk_gate?.risk_factors?.filter(f => f.severity !== 'OK').slice(0, 2).map((rf, idx) => (
-                          <p key={idx}>• <strong>{rf.factor}:</strong> {rf.severity} ({String(rf.value)})</p>
-                        )) || <p className="italic text-slate-500">No critical risk flags active.</p>}
+                        {(() => {
+                          const riskList = (desk.risk_gate?.risk_factors || []).filter(rf => rf.severity !== 'OK' && rf.severity !== 'NORMAL').slice(0, 2);
+                          return riskList.length > 0 ? (
+                            riskList.map((rf, idx) => (
+                              <p key={idx}>• <strong>{rf.factor}:</strong> {rf.severity} ({String(rf.value)})</p>
+                            ))
+                          ) : (
+                            <p className="italic text-slate-500">No critical risk flags active.</p>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>

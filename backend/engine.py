@@ -330,35 +330,47 @@ def calculate_risk_metrics(close_series):
     if returns.empty:
         return {}
 
-    ann_vol    = float(returns.std() * np.sqrt(252) * 100)
+    def _fin(val):
+        if val is None:
+            return None
+        try:
+            f = float(val)
+            return None if (np.isnan(f) or np.isinf(f)) else f
+        except (TypeError, ValueError):
+            return None
+
+    ann_vol_raw = _fin(returns.std() * np.sqrt(252) * 100) if len(returns) > 1 else 0.0
+    ann_vol    = ann_vol_raw if ann_vol_raw is not None else 0.0
     cumulative = (1 + returns).cumprod()
     rolling_max= cumulative.cummax()
     drawdown   = (cumulative - rolling_max) / rolling_max
-    max_dd     = float(drawdown.min() * 100)
-    var_95     = float(np.percentile(returns, 5) * 100)
-    var_99     = float(np.percentile(returns, 1) * 100)
+    max_dd     = _fin(drawdown.min() * 100) or 0.0
+    var_95     = _fin(np.percentile(returns, 5) * 100) or 0.0
+    var_99     = _fin(np.percentile(returns, 1) * 100) or 0.0
     
     # Expected Shortfall (CVaR 95%): average loss beyond 95% VaR
     tail_95    = returns[returns <= np.percentile(returns, 5)]
-    cvar_95    = float(tail_95.mean() * 100) if len(tail_95) > 0 else var_95
+    cvar_95    = _fin(tail_95.mean() * 100) if len(tail_95) > 0 else var_95
 
     rf_daily   = 0.065 / 252
     excess_ret = returns - rf_daily
-    sharpe     = float((excess_ret.mean() / returns.std()) * np.sqrt(252)) if returns.std() > 0 else 0.0
+    ret_std    = _fin(returns.std())
+    sharpe     = _fin((excess_ret.mean() / ret_std) * np.sqrt(252)) if (ret_std and ret_std > 0) else 0.0
     downside   = excess_ret[excess_ret < 0]
-    sortino    = float((excess_ret.mean() / downside.std()) * np.sqrt(252)) if len(downside) > 1 and downside.std() > 0 else 0.0
+    down_std   = _fin(downside.std()) if len(downside) > 1 else None
+    sortino    = _fin((excess_ret.mean() / down_std) * np.sqrt(252)) if (down_std and down_std > 0) else 0.0
 
     # Calmar Ratio: Compound Annual Growth Rate (CAGR) / |Max Drawdown|
     n_days = max(len(returns), 1)
     if cumulative.iloc[-1] > 0:
-        cagr = float(((cumulative.iloc[-1]) ** (252.0 / n_days) - 1.0) * 100.0)
+        cagr = _fin(((cumulative.iloc[-1]) ** (252.0 / n_days) - 1.0) * 100.0) or 0.0
     else:
         cagr = -100.0
     abs_dd     = abs(max_dd)
     calmar     = round(cagr / abs_dd, 2) if abs_dd > 0.5 else None
 
-    skew       = round(float(returns.skew()), 2) if len(returns) > 2 else 0.0
-    kurt       = round(float(returns.kurtosis()), 2) if len(returns) > 3 else 0.0
+    skew       = round(_fin(returns.skew()) or 0.0, 2) if len(returns) > 2 else 0.0
+    kurt       = round(_fin(returns.kurtosis()) or 0.0, 2) if len(returns) > 3 else 0.0
 
     return {
         'annualizedVolatility': round(ann_vol, 2),
@@ -445,7 +457,10 @@ def analyze_ticker(ticker, start_date=None, end_date=None):
         end_dt   = datetime.today()
         end_date = end_dt.strftime('%Y-%m-%d')
     else:
-        end_dt = datetime.strptime(end_date, '%Y-%m-%d')
+        try:
+            end_dt = datetime.strptime(end_date, '%Y-%m-%d')
+        except ValueError:
+            return {"error": f"Invalid end_date '{end_date}'. Expected YYYY-MM-DD."}
 
     if not start_date:
         start_dt   = end_dt - timedelta(days=365)
@@ -453,7 +468,10 @@ def analyze_ticker(ticker, start_date=None, end_date=None):
         user_start = None
     else:
         user_start = start_date
-        start_dt   = datetime.strptime(start_date, '%Y-%m-%d')
+        try:
+            start_dt = datetime.strptime(start_date, '%Y-%m-%d')
+        except ValueError:
+            return {"error": f"Invalid start_date '{start_date}'. Expected YYYY-MM-DD."}
 
     # Fetch 5y to have enough history for 5-year charts and technical indicators
     raw = get_history(ticker, period='5y', interval='1d')

@@ -12,8 +12,7 @@ import {
   CheckCircle2, ShieldCheck, Download
 } from 'lucide-react';
 import InfoBadge from './InfoBadge';
-
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname === 'localhost' ? 'http://localhost:8000' : 'https://stock-analysis-backend-seven.vercel.app');
+import { API_BASE_URL } from '../config';
 
 // ── Chart Container Wrapper for Responsive Recharts ──────────────────────────
 function ChartContainer({ height = 280, children }) {

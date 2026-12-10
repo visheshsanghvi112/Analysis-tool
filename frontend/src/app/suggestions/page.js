@@ -177,7 +177,14 @@ export default function SuggestionsPage() {
     try {
       const savedWatchlist = localStorage.getItem('stockiq_pro_watchlist');
       if (savedWatchlist) {
-        setWatchlist(JSON.parse(savedWatchlist) || []);
+        const parsed = JSON.parse(savedWatchlist);
+        if (Array.isArray(parsed)) {
+          setWatchlist(
+            parsed
+              .map((item) => (typeof item === 'string' ? item : item?.symbol))
+              .filter(Boolean)
+          );
+        }
       }
       const savedTrades = localStorage.getItem('stockiq_pro_paper_trades');
       if (savedTrades) {
@@ -251,10 +258,32 @@ export default function SuggestionsPage() {
 
   const toggleWatchlist = (symbol) => {
     try {
-      const exists = watchlist.includes(symbol);
-      const updated = exists ? watchlist.filter((s) => s !== symbol) : [...watchlist, symbol];
-      setWatchlist(updated);
-      localStorage.setItem('stockiq_pro_watchlist', JSON.stringify(updated));
+      const rawSaved = JSON.parse(localStorage.getItem('stockiq_pro_watchlist') || '[]');
+      const normalizedObjects = Array.isArray(rawSaved)
+        ? rawSaved
+            .map((entry) =>
+              typeof entry === 'string'
+                ? { symbol: entry, name: entry.replace('.NS', '').replace('.BO', ''), sector: 'Equity' }
+                : entry
+            )
+            .filter((entry) => entry && typeof entry.symbol === 'string')
+        : [];
+      const exists = normalizedObjects.some((item) => item.symbol === symbol);
+      const matched =
+        (customResult?.symbol === symbol ? customResult : null) ||
+        data?.suggestions?.find((s) => s.symbol === symbol);
+      const updatedObjects = exists
+        ? normalizedObjects.filter((item) => item.symbol !== symbol)
+        : [
+            ...normalizedObjects,
+            {
+              symbol,
+              name: matched?.name || symbol.replace('.NS', '').replace('.BO', ''),
+              sector: matched?.sector || 'Equity',
+            },
+          ];
+      setWatchlist(updatedObjects.map((item) => item.symbol));
+      localStorage.setItem('stockiq_pro_watchlist', JSON.stringify(updatedObjects));
       window.dispatchEvent(new CustomEvent('stockiq-watchlist-changed'));
       showToast(exists ? `Removed ${symbol} from watchlist` : `Added ${symbol} to watchlist`);
     } catch (_) {}
@@ -381,8 +410,13 @@ export default function SuggestionsPage() {
       if (activeBrokerFormat === 'zerodha') return basketData.broker_exports.zerodha_kite_csv;
       if (activeBrokerFormat === 'angel_one') return basketData.broker_exports.angel_one_csv;
       if (activeBrokerFormat === 'groww') return basketData.broker_exports.groww_csv;
-      if (activeBrokerFormat === 'dhan') return basketData.broker_exports.dhan_webhook_orders;
-      if (activeBrokerFormat === 'telegram') return basketData.broker_exports.telegram_whatsapp_summary;
+      if (activeBrokerFormat === 'dhan') {
+        const dhan = basketData.broker_exports.dhan_orders ?? basketData.broker_exports.dhan_webhook_orders;
+        return typeof dhan === 'string' ? dhan : (dhan ? JSON.stringify(dhan, null, 2) : '');
+      }
+      if (activeBrokerFormat === 'telegram') {
+        return basketData.broker_exports.telegram_notes ?? basketData.broker_exports.telegram_whatsapp_summary ?? '';
+      }
     }
     return basketData.broker_basket_csv || '';
   };
@@ -644,6 +678,13 @@ export default function SuggestionsPage() {
       list = list.filter((s) => psuSet.has(s.symbol) || s.sector.includes('PSU') || s.industry.includes('Public'));
     } else if (selectedTheme === 'high_liquidity') {
       list = list.filter((s) => s.liquidity_guardrails.avg_turnover_cr >= 25.0);
+    } else if (selectedTheme === 'btst') {
+      list = list.filter((s) => s.horizon?.toLowerCase().includes('btst') || s.horizon?.toLowerCase().includes('short') || s.technicals?.rvol >= 1.4);
+    } else if (selectedTheme === 'dividend_yield') {
+      list = list.filter((s) => (s.fundamentals?.dividend_yield || 0) >= 1.5 || s.sector?.includes('Utility') || s.sector?.includes('Power') || s.sector?.includes('Energy'));
+    } else if (selectedTheme === 'clean_energy') {
+      const greenSet = new Set(['NTPC.NS', 'TATAPOWER.NS', 'ADANIGREEN.NS', 'JSWENERGY.NS', 'NHPC.NS', 'SJVN.NS', 'IREDA.NS', 'SUZLON.NS', 'INOXWIND.NS', 'WAAREEENER.NS', 'BORORENEW.NS']);
+      list = list.filter((s) => greenSet.has(s.symbol) || s.sector?.includes('Power') || s.industry?.includes('Renewable') || s.industry?.includes('Solar'));
     }
 
     // Sort by turnover if selected
@@ -962,25 +1003,30 @@ export default function SuggestionsPage() {
             </div>
 
             {/* Basket Results Table & Stats */}
-            {basketData && (
+            {basketData && basketData.error && (
+              <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+                {basketData.error}
+              </div>
+            )}
+            {basketData && !basketData.error && (
               <div className="space-y-4">
                 {/* Aggregate Basket Stats Strip */}
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                   <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
                     <div className="text-[10px] text-slate-400 uppercase font-semibold">Capital Deployed</div>
                     <div className="text-base font-bold text-white font-mono mt-0.5">
-                      ₹{basketData.capital_deployed.toLocaleString('en-IN')}
+                      ₹{(basketData.capital_deployed ?? 0).toLocaleString('en-IN')}
                     </div>
                     <div className="text-[10px] text-slate-500 mt-0.5">
-                      Cash buffer: ₹{basketData.cash_buffer.toLocaleString('en-IN')}
+                      Cash buffer: ₹{(basketData.cash_buffer ?? 0).toLocaleString('en-IN')}
                     </div>
                   </div>
 
                   <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
                     <div className="text-[10px] text-slate-400 uppercase font-semibold">Target 1 Portfolio Gain</div>
                     <div className="text-base font-bold text-emerald-400 font-mono mt-0.5">
-                      +₹{basketData.projected_profit_t1.toLocaleString('en-IN')}{' '}
-                      <span className="text-xs font-semibold">(+{basketData.projected_return_t1_pct}%)</span>
+                      +₹{(basketData.projected_profit_t1 ?? 0).toLocaleString('en-IN')}{' '}
+                      <span className="text-xs font-semibold">(+{basketData.projected_return_t1_pct ?? 0}%)</span>
                     </div>
                     <div className="text-[10px] text-slate-500 mt-0.5">2x ATR expansion target</div>
                   </div>
@@ -988,8 +1034,8 @@ export default function SuggestionsPage() {
                   <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
                     <div className="text-[10px] text-slate-400 uppercase font-semibold">Target 2 Portfolio Gain</div>
                     <div className="text-base font-bold text-cyan-400 font-mono mt-0.5">
-                      +₹{basketData.projected_profit_t2.toLocaleString('en-IN')}{' '}
-                      <span className="text-xs font-semibold">(+{basketData.projected_return_t2_pct}%)</span>
+                      +₹{(basketData.projected_profit_t2 ?? 0).toLocaleString('en-IN')}{' '}
+                      <span className="text-xs font-semibold">(+{basketData.projected_return_t2_pct ?? 0}%)</span>
                     </div>
                     <div className="text-[10px] text-slate-500 mt-0.5">Full multi-week runner</div>
                   </div>
@@ -997,8 +1043,8 @@ export default function SuggestionsPage() {
                   <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08]">
                     <div className="text-[10px] text-slate-400 uppercase font-semibold">Combined Max Risk</div>
                     <div className="text-base font-bold text-red-400 font-mono mt-0.5">
-                      -₹{basketData.max_portfolio_loss.toLocaleString('en-IN')}{' '}
-                      <span className="text-xs font-semibold">(-{basketData.max_portfolio_risk_pct}%)</span>
+                      -₹{(basketData.max_portfolio_loss ?? 0).toLocaleString('en-IN')}{' '}
+                      <span className="text-xs font-semibold">(-{basketData.max_portfolio_risk_pct ?? 0}%)</span>
                     </div>
                     <div className="text-[10px] text-slate-500 mt-0.5">If all stop-losses hit</div>
                   </div>
@@ -1006,9 +1052,9 @@ export default function SuggestionsPage() {
                   <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.08] col-span-2 sm:col-span-1">
                     <div className="text-[10px] text-slate-400 uppercase font-semibold">Basket Risk : Reward</div>
                     <div className="text-base font-bold text-amber-400 font-mono mt-0.5">
-                      1 : {basketData.portfolio_risk_reward}
+                      1 : {basketData.portfolio_risk_reward ?? '—'}
                     </div>
-                    <div className="text-[10px] text-slate-500 mt-0.5">{basketData.allocations.length} distinct sectors</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5">{(basketData.allocations || []).length} distinct sectors</div>
                   </div>
                 </div>
 
@@ -3616,12 +3662,13 @@ function SuggestionCard({
                         <span className="text-[9px] text-slate-500 font-mono">NSE CNC</span>
                       </div>
                       <div className="p-2 rounded bg-black/80 font-mono text-[11px] text-emerald-400 break-all select-all border border-white/[0.04]">
-                        {display_symbol},NSE,BUY,CNC,LIMIT,{trade_plan.entry_max},{calcShares}
+                        {display_symbol},NSE,BUY,CNC,LIMIT,{trade_plan.entry_range?.[1] ?? trade_plan.entry_max ?? ''},{calcShares}
                       </div>
                     </div>
                     <button
                       onClick={() => {
-                        const txt = `${display_symbol},NSE,BUY,CNC,LIMIT,${trade_plan.entry_max},${calcShares}`;
+                        const entryMax = trade_plan.entry_range?.[1] ?? trade_plan.entry_max ?? '';
+                        const txt = `${display_symbol},NSE,BUY,CNC,LIMIT,${entryMax},${calcShares}`;
                         navigator.clipboard.writeText(txt);
                         setCopiedOrderFmt('zerodha');
                         setTimeout(() => setCopiedOrderFmt(''), 2000);
@@ -3650,12 +3697,13 @@ function SuggestionCard({
                         <span className="text-[9px] text-slate-500 font-mono">DELIVERY</span>
                       </div>
                       <div className="p-2 rounded bg-black/80 font-mono text-[11px] text-cyan-400 break-all select-all border border-white/[0.04]">
-                        BUY {display_symbol} QTY:{calcShares} LIMIT:₹{trade_plan.entry_max} SL:₹{trade_plan.stop_loss} T1:₹{trade_plan.target_1}
+                        BUY {display_symbol} QTY:{calcShares} LIMIT:₹{trade_plan.entry_range?.[1] ?? trade_plan.entry_max ?? ''} SL:₹{trade_plan.stop_loss} T1:₹{trade_plan.target_1}
                       </div>
                     </div>
                     <button
                       onClick={() => {
-                        const txt = `BUY ${display_symbol} QTY:${calcShares} LIMIT:${trade_plan.entry_max} SL:${trade_plan.stop_loss} T1:${trade_plan.target_1}`;
+                        const entryMax = trade_plan.entry_range?.[1] ?? trade_plan.entry_max ?? '';
+                        const txt = `BUY ${display_symbol} QTY:${calcShares} LIMIT:${entryMax} SL:${trade_plan.stop_loss} T1:${trade_plan.target_1}`;
                         navigator.clipboard.writeText(txt);
                         setCopiedOrderFmt('angel');
                         setTimeout(() => setCopiedOrderFmt(''), 2000);
@@ -3684,12 +3732,13 @@ function SuggestionCard({
                         <span className="text-[9px] text-slate-500 font-mono">DELIVERY</span>
                       </div>
                       <div className="p-2 rounded bg-black/80 font-mono text-[11px] text-purple-300 break-all select-all border border-white/[0.04]">
-                        NSE:{display_symbol} | BUY DELIVERY | LIMIT ₹{trade_plan.entry_max} | QTY: {calcShares} | SL: ₹{trade_plan.stop_loss}
+                        NSE:{display_symbol} | BUY DELIVERY | LIMIT ₹{trade_plan.entry_range?.[1] ?? trade_plan.entry_max ?? ''} | QTY: {calcShares} | SL: ₹{trade_plan.stop_loss}
                       </div>
                     </div>
                     <button
                       onClick={() => {
-                        const txt = `NSE:${display_symbol} | BUY DELIVERY | LIMIT ₹${trade_plan.entry_max} | QTY: ${calcShares} | SL: ₹${trade_plan.stop_loss}`;
+                        const entryMax = trade_plan.entry_range?.[1] ?? trade_plan.entry_max ?? '';
+                        const txt = `NSE:${display_symbol} | BUY DELIVERY | LIMIT ₹${entryMax} | QTY: ${calcShares} | SL: ₹${trade_plan.stop_loss}`;
                         navigator.clipboard.writeText(txt);
                         setCopiedOrderFmt('groww');
                         setTimeout(() => setCopiedOrderFmt(''), 2000);
@@ -3718,12 +3767,14 @@ function SuggestionCard({
                         <span className="text-[9px] text-slate-500 font-mono">LOG</span>
                       </div>
                       <div className="p-2 rounded bg-black/80 font-mono text-[10px] text-slate-300 line-clamp-2 select-all border border-white/[0.04]">
-                        🎯 Setup: {display_symbol} ({sector}) | BUY: ₹{trade_plan.entry_min}-₹{trade_plan.entry_max} | SL: ₹{trade_plan.stop_loss} | T1: ₹{trade_plan.target_1} | T2: ₹{trade_plan.target_2}
+                        🎯 Setup: {display_symbol} ({sector}) | BUY: ₹{trade_plan.entry_range?.[0] ?? trade_plan.entry_min ?? ''}-₹{trade_plan.entry_range?.[1] ?? trade_plan.entry_max ?? ''} | SL: ₹{trade_plan.stop_loss} | T1: ₹{trade_plan.target_1} | T2: ₹{trade_plan.target_2}
                       </div>
                     </div>
                     <button
                       onClick={() => {
-                        const txt = `🎯 StockIQ Quantitative Setup: ${display_symbol} (${sector})\nAction: BUY between ₹${trade_plan.entry_min} - ₹${trade_plan.entry_max}\nStop Loss: ₹${trade_plan.stop_loss} | Target 1: ₹${trade_plan.target_1} | Target 2: ₹${trade_plan.target_2}\nConviction: ${conviction_score}/100 | Setup: ${setup_label}\nCalculated Size: ${calcShares} shares (~₹${calcOutlay.toFixed(0)})\nRationale: ${reasoning.primary_thesis}`;
+                        const entryMin = trade_plan.entry_range?.[0] ?? trade_plan.entry_min ?? '';
+                        const entryMax = trade_plan.entry_range?.[1] ?? trade_plan.entry_max ?? '';
+                        const txt = `🎯 StockIQ Quantitative Setup: ${display_symbol} (${sector})\nAction: BUY between ₹${entryMin} - ₹${entryMax}\nStop Loss: ₹${trade_plan.stop_loss} | Target 1: ₹${trade_plan.target_1} | Target 2: ₹${trade_plan.target_2}\nConviction: ${conviction_score}/100 | Setup: ${setup_label}\nCalculated Size: ${calcShares} shares (~₹${calcOutlay.toFixed(0)})\nRationale: ${reasoning.primary_thesis}`;
                         navigator.clipboard.writeText(txt);
                         setCopiedOrderFmt('journal');
                         setTimeout(() => setCopiedOrderFmt(''), 2000);

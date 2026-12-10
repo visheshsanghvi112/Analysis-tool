@@ -38,7 +38,7 @@ export default function PortfolioMonteCarloWealth({
 
   // Derive annual return and annual volatility from portfolio risk metrics
   const annualVol = useMemo(() => {
-    const vol = parseFloat(portfolioRisk?.annual_volatility_pct || portfolioRisk?.volatility_pct || 18.5);
+    const vol = parseFloat(portfolioRisk?.ann_volatility_pct ?? portfolioRisk?.annual_volatility_pct ?? portfolioRisk?.volatility_pct ?? 18.5);
     return Math.max(8, Math.min(65, isNaN(vol) ? 18.5 : vol)) / 100.0;
   }, [portfolioRisk]);
 

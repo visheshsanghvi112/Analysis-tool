@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import InfoBadge from './InfoBadge';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname === 'localhost' ? 'http://localhost:8000' : 'https://stock-analysis-backend-seven.vercel.app');
+import { API_BASE_URL } from '../config';
 
 // ── Chart Container Wrapper for Responsive Recharts ──────────────────────────
 function ChartContainer({ height = 280, children }) {
@@ -135,7 +135,7 @@ export default function MonteCarloSimulation({ ticker }) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/monte-carlo?ticker=${ticker}&horizon_days=${h}&simulation_mode=${m}`);
+      const res = await fetch(`${API_BASE_URL}/api/monte-carlo?ticker=${encodeURIComponent(ticker)}&horizon_days=${h}&simulation_mode=${encodeURIComponent(m)}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.detail || 'Failed to fetch simulation');
       setData(json);

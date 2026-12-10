@@ -6,6 +6,7 @@
 # ==============================================================================
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone, timedelta
 import zoneinfo
@@ -1052,8 +1053,12 @@ def get_intraday_analysis(
         }
 
         # 12. NEW REAL-LIFE MODULES:
-        # A. Pre-Market Gap Intelligence
-        gap_intel = _calculate_gap_intelligence(df, daily_df, curr_price, curr_vwap)
+        # A. Pre-Market Gap Intelligence (slice strictly to latest session when df spans 5d)
+        _latest_sess_date = pd.to_datetime(df.index[-1]).date()
+        _today_gap_df = df[pd.to_datetime(df.index).date == _latest_sess_date]
+        if _today_gap_df.empty:
+            _today_gap_df = df
+        gap_intel = _calculate_gap_intelligence(_today_gap_df, daily_df, curr_price, curr_vwap)
 
         # B. Institutional Trap & Liquidity Sweep Detector
         trap_intel = _detect_institutional_traps(df, curr_price, curr_vwap)
@@ -1268,27 +1273,29 @@ def get_market_pulse(
         idx_tickers = [("^GSPC", "S&P 500"), ("^IXIC", "NASDAQ"), ("^DJI", "DOW JONES"), ("^VIX", "CBOE VIX")]
         sector_tickers = [("XLK", "TECH"), ("XLF", "FINANCIALS"), ("XLE", "ENERGY"), ("XLV", "HEALTHCARE"), ("XLI", "INDUSTRIALS")]
 
-    # Fetch quotes for indices
-    indices_data = []
-    for sym, name in idx_tickers:
-        q = get_quote(sym)
-        indices_data.append({
-            "symbol": sym,
-            "name": name,
-            "price": _safe_float(q.get("price")),
-            "change_pct": _safe_float(q.get("changePct")),
-        })
+    # Fetch quotes for indices and sectors in parallel
+    all_pulse_pairs = idx_tickers + sector_tickers
+    with ThreadPoolExecutor(max_workers=min(len(all_pulse_pairs), 10)) as pool:
+        pulse_quotes = list(pool.map(lambda pair: get_quote(pair[0]), all_pulse_pairs))
 
-    # Fetch quotes for sectors
-    sectors_data = []
-    for sym, name in sector_tickers:
-        q = get_quote(sym)
-        sectors_data.append({
+    indices_data = [
+        {
             "symbol": sym,
             "name": name,
             "price": _safe_float(q.get("price")),
             "change_pct": _safe_float(q.get("changePct")),
-        })
+        }
+        for (sym, name), q in zip(idx_tickers, pulse_quotes[:len(idx_tickers)])
+    ]
+    sectors_data = [
+        {
+            "symbol": sym,
+            "name": name,
+            "price": _safe_float(q.get("price")),
+            "change_pct": _safe_float(q.get("changePct")),
+        }
+        for (sym, name), q in zip(sector_tickers, pulse_quotes[len(idx_tickers):])
+    ]
 
     # VIX Volatility Regime
     vix_quote = next((idx for idx in indices_data if "VIX" in idx["name"]), None)
@@ -1343,13 +1350,22 @@ def get_intraday_scanner(
     currency_symbol = "₹" if market.upper() == "IN" else "$"
     scanner_results = []
 
-    for t in tickers_to_scan:
+    def _scan_single(t: str) -> Optional[Dict[str, Any]]:
         try:
-            df = get_history(t, period="1d", interval="5m")
-            if df.empty or len(df) < 3:
-                continue
+            with ThreadPoolExecutor(max_workers=2) as inner:
+                f_hist = inner.submit(get_history, t, period="5d", interval="5m")
+                f_quote = inner.submit(get_quote, t)
+                hist_5d = f_hist.result()
+                q = f_quote.result() or {}
 
-            q = get_quote(t)
+            if hist_5d is None or hist_5d.empty:
+                return None
+
+            latest_date = hist_5d.index[-1].date()
+            df = hist_5d[hist_5d.index.date == latest_date]
+            if df.empty or len(df) < 3:
+                return None
+
             curr_price = float(q.get("price") or df["Close"].iloc[-1])
             prev_close = float(q.get("prevClose") or df["Open"].iloc[0])
             chg = curr_price - prev_close
@@ -1375,18 +1391,15 @@ def get_intraday_scanner(
             # Real RVOL: compare today's volume to 5-day historical avg at same bar count
             rvol = 1.0
             try:
-                hist_5d = get_history(t, period="5d", interval="5m")
-                if not hist_5d.empty and len(hist_5d) > len(df):
-                    # Get per-session volumes by grouping by date
-                    hist_5d_copy = hist_5d.copy()
-                    hist_5d_copy["date"] = hist_5d_copy.index.date
-                    unique_dates = sorted(hist_5d_copy["date"].unique())
-                    past_dates = [d for d in unique_dates if d < df.index[0].date()]
+                if len(hist_5d) > len(df):
+                    session_dates = hist_5d.index.date
+                    unique_dates = sorted(set(session_dates))
+                    past_dates = [d for d in unique_dates if d < latest_date]
                     if len(past_dates) >= 2:
                         past_vol_at_same_bar = []
                         n_bars_today = len(df)
-                        for past_date in past_dates[-4:]:  # last 4 past sessions
-                            session_df = hist_5d_copy[hist_5d_copy["date"] == past_date]
+                        for past_date in past_dates[-4:]:
+                            session_df = hist_5d[session_dates == past_date]
                             session_vol = float(session_df["Volume"].iloc[:n_bars_today].sum())
                             if session_vol > 0:
                                 past_vol_at_same_bar.append(session_vol)
@@ -1412,13 +1425,12 @@ def get_intraday_scanner(
             elif orb_status == "BREAKDOWN":
                 momentum -= 35
 
-            # RVOL bonus: high relative volume confirms institutional activity
             if rvol >= 2.0:
-                momentum = int(momentum * 1.2)  # 20% amplification on unusually high vol
+                momentum = int(momentum * 1.2)
             elif rvol <= 0.5:
-                momentum = int(momentum * 0.8)  # dampen low-conviction moves
+                momentum = int(momentum * 0.8)
 
-            scanner_results.append({
+            return {
                 "ticker": t,
                 "price": round(curr_price, 2),
                 "change_pct": chg_pct,
@@ -1428,10 +1440,13 @@ def get_intraday_scanner(
                 "volume": int(cum_vol),
                 "rvol": rvol,
                 "currency_symbol": currency_symbol,
-            })
+            }
         except Exception as e:
             logger.debug(f"Scanner error on {t}: {e}")
-            continue
+            return None
+
+    with ThreadPoolExecutor(max_workers=min(len(tickers_to_scan), 12)) as pool:
+        scanner_results = [r for r in pool.map(_scan_single, tickers_to_scan) if r is not None]
 
     scanner_results.sort(key=lambda x: abs(x["momentum_score"]), reverse=True)
 

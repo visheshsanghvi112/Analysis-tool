@@ -1,5 +1,8 @@
-from fastapi import APIRouter, Query, HTTPException
-from ml_models import get_ml_prediction, retrain_model
+import os
+from concurrent.futures import ThreadPoolExecutor
+from fastapi import APIRouter, Query, HTTPException, Request
+from utils.limiter import limiter
+from ml_models import get_ml_prediction, prepare_ml_model, retrain_model
 try:
     from news_intelligence import get_advanced_news_analysis
 except ImportError:
@@ -7,6 +10,25 @@ except ImportError:
 from yf_client import get_asset_type, get_info
 
 router = APIRouter(prefix="/api", tags=["ml"])
+_ML_ROUTER_POOL = ThreadPoolExecutor(max_workers=6)
+
+
+def _fetch_news_sentiment_score(ticker_clean: str) -> float:
+    """Fetches news sentiment score with fallback to legacy news intelligence."""
+    try:
+        from services.intelligent_news_reader import intelligent_news_reader
+        news_res = intelligent_news_reader.fetch_live_stock_news(ticker_clean)
+        if news_res and "sentiment" in news_res and "overall_sentiment" in news_res["sentiment"]:
+            return float(news_res["sentiment"]["overall_sentiment"])
+    except Exception:
+        if get_advanced_news_analysis is not None:
+            try:
+                news_res = get_advanced_news_analysis(ticker_clean)
+                if news_res and "sentiment" in news_res and "overall_sentiment" in news_res["sentiment"]:
+                    return float(news_res["sentiment"]["overall_sentiment"])
+            except Exception:
+                pass
+    return 0.0
 
 @router.get("/ml-predict")
 def get_ml_prediction_endpoint(
@@ -30,22 +52,6 @@ def get_ml_prediction_endpoint(
         # This is the single source of truth that drives everything downstream.
         asset_type = get_asset_type(ticker_clean)
 
-        # ── News sentiment: fetch news decision synthesis for equities & ETFs ──
-        # ETFs with severe catalysts or NAV dislocations will now inform the downstream model.
-        news_sentiment = 0.0
-        try:
-            from services.intelligent_news_reader import intelligent_news_reader
-            news_res = intelligent_news_reader.fetch_live_stock_news(ticker_clean)
-            if news_res and "sentiment" in news_res and "overall_sentiment" in news_res["sentiment"]:
-                news_sentiment = float(news_res["sentiment"]["overall_sentiment"])
-        except Exception:
-            try:
-                news_res = get_advanced_news_analysis(ticker_clean)
-                if news_res and "sentiment" in news_res and "overall_sentiment" in news_res["sentiment"]:
-                    news_sentiment = float(news_res["sentiment"]["overall_sentiment"])
-            except Exception:
-                pass
-
         # ── Auto-upgrade period for ETFs ──────────────────────────────────────
         # ETFs need 5Y history to learn full market cycles.
         # If client sent "1y" or the stock default "2y", silently upgrade to "5y".
@@ -53,14 +59,19 @@ def get_ml_prediction_endpoint(
         if asset_type == 'ETF' and period in ('1y', '2y'):
             effective_period = '5y'
 
-        prediction, error = get_ml_prediction(
+        # Run model training/cache lookup, live news sentiment, and analyst info concurrently
+        fut_model = _ML_ROUTER_POOL.submit(
+            prepare_ml_model,
             ticker_clean,
             period=effective_period,
             start_date=start_date,
             end_date=end_date,
-            news_sentiment=news_sentiment,
             asset_type=asset_type,
         )
+        fut_news = _ML_ROUTER_POOL.submit(_fetch_news_sentiment_score, ticker_clean)
+        fut_info = _ML_ROUTER_POOL.submit(get_info, ticker_clean) if asset_type == 'EQUITY' else None
+
+        predictor, error = fut_model.result()
 
         if error:
             if isinstance(error, dict) and error.get("status") == "INCUBATION_PERIOD":
@@ -74,14 +85,26 @@ def get_ml_prediction_endpoint(
                 raise HTTPException(status_code=400, detail=error)
             raise HTTPException(status_code=400, detail=str(error))
 
+        news_sentiment = 0.0
+        try:
+            news_sentiment = float(fut_news.result())
+        except Exception:
+            pass
+
+        prediction, pred_error = predictor.predict(ticker_clean, news_sentiment=news_sentiment)
+        if pred_error:
+            if isinstance(pred_error, dict):
+                raise HTTPException(status_code=400, detail=pred_error)
+            raise HTTPException(status_code=400, detail=str(pred_error))
+
         if prediction:
             is_indian = ticker_clean.endswith(".NS") or ticker_clean.endswith(".BO")
             prediction["currency_symbol"] = "₹" if is_indian else "$"
 
-            # Street Analyst Consensus (for individual equities)
-            if asset_type == 'EQUITY':
+            # Street Analyst Consensus (for individual equities, fetched concurrently above)
+            if asset_type == 'EQUITY' and fut_info is not None:
                 try:
-                    info = get_info(ticker_clean)
+                    info = fut_info.result() or {}
                     target_mean = info.get("targetMeanPrice")
                     target_high = info.get("targetHighPrice")
                     target_low  = info.get("targetLowPrice")
@@ -134,7 +157,9 @@ def get_ml_prediction_endpoint(
 
 
 @router.post("/retrain-model")
+@limiter.limit("5/minute")
 def retrain_ml_model(
+    request: Request,
     ticker: str = Query(..., description="Stock ticker to retrain model for"),
     period: str = Query("2y", description="Training data time period, e.g., 1y, 2y, 5y"),
     start_date: str = Query(None, description="Start date in YYYY-MM-DD format"),
@@ -143,6 +168,9 @@ def retrain_ml_model(
     """
     Force retrain the ML model with latest data for improved accuracy.
     """
+    admin_key = os.getenv("ADMIN_API_KEY")
+    if admin_key and request.headers.get("x-admin-key") != admin_key:
+        raise HTTPException(status_code=403, detail="Unauthorized")
     try:
         ticker_clean = ticker.strip().upper()
         asset_type   = get_asset_type(ticker_clean)

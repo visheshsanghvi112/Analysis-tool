@@ -367,6 +367,7 @@ export default function Dashboard() {
   const handleTickerSelect = useCallback((ticker) => {
     setIsLoading(true);
     setConfirmedETF(null);
+    setCompanyName('');
     setSelectedTicker(ticker);
     window.scrollTo({ top: 0 });
     setTimeout(() => setIsLoading(false), 400);

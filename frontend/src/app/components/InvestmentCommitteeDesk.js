@@ -8,8 +8,7 @@ import {
   ChevronDown, ChevronUp, Sparkles, DollarSign, Percent, Newspaper, Clock
 } from 'lucide-react';
 import InfoBadge from './InfoBadge';
-
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname === 'localhost' ? 'http://localhost:8000' : 'https://stock-analysis-backend-seven.vercel.app');
+import { API_BASE_URL } from '../config';
 
 export default function InvestmentCommitteeDesk({ ticker }) {
   const [horizon, setHorizon] = useState('swing');

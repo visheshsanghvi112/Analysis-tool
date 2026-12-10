@@ -10,6 +10,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import copy
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from collections import OrderedDict
 from sklearn.preprocessing import RobustScaler
 from sklearn.ensemble import (
@@ -27,27 +29,28 @@ warnings.filterwarnings('ignore')
 
 from yf_client import get_history, get_quote, get_ticker_inception_metadata
 
-# ── Optional heavy deps — fail gracefully ──────────────────
+# ── Optional heavy deps — fail gracefully (including missing libomp OSError/XGBoostError) ──
 try:
     import xgboost as xgb
     HAS_XGB = True
-except ImportError:
+except Exception:
     HAS_XGB = False
 
 try:
     import lightgbm as lgb
     HAS_LGB = True
-except ImportError:
+except Exception:
     HAS_LGB = False
 
 try:
     import shap
     HAS_SHAP = True
-except ImportError:
+except Exception:
     HAS_SHAP = False
 
 # Per-ticker LRU model cache (max 20 tickers in memory)
 _MODEL_CACHE: OrderedDict = OrderedDict()
+_MODEL_CACHE_LOCK = threading.RLock()
 _CACHE_MAX = 20
 
 # ─────────────────────────────────────────────────────────────
@@ -77,10 +80,10 @@ def _create_features(df: pd.DataFrame) -> pd.DataFrame:
     # ── Core price ──
     df['returns']       = df['Close'].pct_change()
     df['log_returns']   = np.log(df['Close'] / df['Close'].shift(1))
-    df['price_range']   = (df['High'] - df['Low']) / df['Close']
-    df['gap']           = (df['Open'] - df['Close'].shift(1)) / df['Close'].shift(1)
-    df['close_to_high'] = df['Close'] / df['High']
-    df['close_to_low']  = df['Close'] / df['Low']
+    df['price_range']   = (df['High'] - df['Low']) / df['Close'].replace(0, np.nan)
+    df['gap']           = (df['Open'] - df['Close'].shift(1)) / df['Close'].shift(1).replace(0, np.nan)
+    df['close_to_high'] = df['Close'] / df['High'].replace(0, np.nan)
+    df['close_to_low']  = df['Close'] / df['Low'].replace(0, np.nan)
 
     # ── MA ratios ──
     for p in [5, 10, 20, 50, 100]:
@@ -156,7 +159,7 @@ def _create_features(df: pd.DataFrame) -> pd.DataFrame:
     w_52 = min(252, len(df))
     high52          = df['High'].rolling(w_52, min_periods=1).max()
     low52           = df['Low'].rolling(w_52, min_periods=1).min()
-    df['pct_52w_h'] = (df['Close'] - high52) / high52
+    df['pct_52w_h'] = (df['Close'] - high52) / high52.replace(0, np.nan)
     df['pct_52w_l'] = (df['Close'] - low52)  / low52.replace(0, 1)
 
     # ── Calendar effects ──
@@ -168,7 +171,7 @@ def _create_features(df: pd.DataFrame) -> pd.DataFrame:
     for lag in [1, 2, 3, 5, 10]:
         df[f'ret_lag_{lag}'] = df['returns'].shift(lag)
 
-    return df
+    return df.replace([np.inf, -np.inf], np.nan)
 
 
 FEATURE_COLS = [
@@ -461,9 +464,13 @@ def _forecast_garch_volatility(df: pd.DataFrame) -> dict | None:
 # ─────────────────────────────────────────────────────────────
 # Walk-forward financial evaluation
 # ─────────────────────────────────────────────────────────────
+def _clone_model(mdl):
+    return clone(mdl) if hasattr(mdl, 'get_params') else copy.deepcopy(mdl)
+
+
 def _walk_forward_metrics(X_raw: np.ndarray, y: np.ndarray,
                           models: dict, meta: Ridge,
-                          n_folds: int = 5) -> dict:
+                          n_folds: int = 5, embargo: int = 5) -> dict:
     """
     Returns direction_accuracy, profit_factor, hit_rate,
     avg_win, avg_loss from expanding walk-forward folds.
@@ -472,26 +479,26 @@ def _walk_forward_metrics(X_raw: np.ndarray, y: np.ndarray,
     and uses Out-Of-Fold (OOF) cross-validation for the meta-learner.
     """
     fold_size = max(1, len(X_raw) // (n_folds + 1))
-    all_y, all_blend, all_xgb_only = [], [], []
 
-    xgb_model = models.get('xgboost') or models.get('random_forest')
-
-    for i in range(1, n_folds + 1):
-        tr_end = fold_size * i
-        te_end = min(tr_end + fold_size, len(X_raw))
-        if te_end <= tr_end + 5:
-            continue
+    def _run_fold(i: int):
+        raw_tr_end = fold_size * i
+        tr_end = max(10, raw_tr_end - embargo) if raw_tr_end > embargo + 15 else raw_tr_end
+        te_start = raw_tr_end
+        te_end = min(te_start + fold_size, len(X_raw))
+        if te_end <= te_start + 5:
+            return None
 
         # 1. Temporal Leakage Prevention: Scale strictly on training fold
         scaler_fold = RobustScaler()
         X_tr = scaler_fold.fit_transform(X_raw[:tr_end])
-        X_te = scaler_fold.transform(X_raw[tr_end:te_end])
+        X_te = scaler_fold.transform(X_raw[te_start:te_end])
         y_tr = y[:tr_end]
-        y_te = y[tr_end:te_end]
+        y_te = y[te_start:te_end]
 
+        local_models = {name: _clone_model(mdl) for name, mdl in models.items()}
         fold_preds = []
-        xgb_preds  = None
-        for name, mdl in models.items():
+        xgb_preds = None
+        for name, mdl in local_models.items():
             try:
                 mdl.fit(X_tr, y_tr)
                 p = mdl.predict(X_te)
@@ -502,7 +509,7 @@ def _walk_forward_metrics(X_raw: np.ndarray, y: np.ndarray,
                 pass
 
         if not fold_preds:
-            continue
+            return None
 
         meta_in = np.column_stack(fold_preds)
 
@@ -510,27 +517,45 @@ def _walk_forward_metrics(X_raw: np.ndarray, y: np.ndarray,
         try:
             if len(X_tr) >= 20:
                 inner_kf = KFold(n_splits=min(3, max(2, len(X_tr) // 10)), shuffle=False)
-                oof_wf = {name: np.zeros(len(X_tr)) for name in models.keys()}
+                oof_wf = {name: np.zeros(len(X_tr)) for name in local_models.keys()}
                 for inner_tr, inner_val in inner_kf.split(X_tr):
-                    for name, mdl in models.items():
+                    val_min, val_max = inner_val[0], inner_val[-1]
+                    purged_tr = np.array([
+                        idx for idx in inner_tr
+                        if idx < val_min - embargo or idx > val_max + embargo
+                    ])
+                    if len(purged_tr) < 10:
+                        purged_tr = inner_tr
+                    for name, mdl in local_models.items():
                         try:
-                            f_m = clone(mdl) if hasattr(mdl, 'get_params') else copy.deepcopy(mdl)
-                            f_m.fit(X_tr[inner_tr], y_tr[inner_tr])
+                            f_m = _clone_model(mdl)
+                            f_m.fit(X_tr[purged_tr], y_tr[purged_tr])
                             oof_wf[name][inner_val] = f_m.predict(X_tr[inner_val])
                         except Exception:
                             pass
-                meta_in_tr = np.column_stack([oof_wf[name] for name in models.keys()])
-                meta.fit(meta_in_tr, y_tr)
-                blend = meta.predict(meta_in)
+                meta_in_tr = np.column_stack([oof_wf[name] for name in local_models.keys()])
+                local_meta = _clone_model(meta)
+                local_meta.fit(meta_in_tr, y_tr)
+                blend = local_meta.predict(meta_in)
             else:
                 blend = np.mean(fold_preds, axis=0)
         except Exception:
             blend = np.mean(fold_preds, axis=0)
 
-        all_y.extend(y_te.tolist())
-        all_blend.extend(blend.tolist())
-        if xgb_preds is not None:
-            all_xgb_only.extend(xgb_preds.tolist())
+        return y_te.tolist(), blend.tolist(), (xgb_preds.tolist() if xgb_preds is not None else None)
+
+    with ThreadPoolExecutor(max_workers=min(max(1, n_folds), 5)) as wf_exec:
+        fold_outputs = list(wf_exec.map(_run_fold, range(1, n_folds + 1)))
+
+    all_y, all_blend, all_xgb_only = [], [], []
+    for out in fold_outputs:
+        if out is None:
+            continue
+        fy, fb, fx = out
+        all_y.extend(fy)
+        all_blend.extend(fb)
+        if fx is not None:
+            all_xgb_only.extend(fx)
 
     if not all_y:
         return {'direction_accuracy': 50.0, 'profit_factor': 1.0,
@@ -685,13 +710,13 @@ class StockPredictor:
         pool = {
             'random_forest': RandomForestRegressor(
                 n_estimators=200, max_depth=12, min_samples_leaf=5,
-                max_features='sqrt', random_state=42, n_jobs=-1),
+                max_features='sqrt', random_state=42, n_jobs=1),
             'gradient_boosting': GradientBoostingRegressor(
                 n_estimators=150, max_depth=5, learning_rate=0.05,
                 subsample=0.8, random_state=42),
             'extra_trees': ExtraTreesRegressor(
                 n_estimators=200, max_depth=12, min_samples_leaf=5,
-                random_state=42, n_jobs=-1),
+                random_state=42, n_jobs=1),
             # Linear model → regularized to prevent collinearity runaway on correlated features
             'bayesian_ridge': BayesianRidge(alpha_1=1e-2, lambda_1=1e-2),
         }
@@ -700,12 +725,12 @@ class StockPredictor:
                 n_estimators=200, max_depth=6, learning_rate=0.05,
                 subsample=0.8, colsample_bytree=0.8,
                 reg_alpha=0.1, reg_lambda=1.0,
-                random_state=42, verbosity=0, n_jobs=-1)
+                random_state=42, verbosity=0, n_jobs=1)
         if HAS_LGB:
             pool['lightgbm'] = lgb.LGBMRegressor(
                 n_estimators=200, max_depth=6, learning_rate=0.05,
                 num_leaves=31, subsample=0.8, colsample_bytree=0.8,
-                random_state=42, verbose=-1, n_jobs=-1)
+                random_state=42, verbose=-1, n_jobs=1)
         return pool
 
     # ── Train ───────────────────────────────────────────────
@@ -717,9 +742,6 @@ class StockPredictor:
             self.start_date = start_date
             self.end_date = end_date
             is_etf = (asset_type == 'ETF')
-
-            # Retrieve asset listing inception metadata
-            inception_meta = get_ticker_inception_metadata(ticker)
 
             # Validate custom dates if provided
             if start_date and end_date:
@@ -745,8 +767,15 @@ class StockPredictor:
             default_period = '5y' if is_etf else period
             actual_period  = default_period if period == '2y' and is_etf else period
 
-            df = get_history(ticker, period=actual_period,
-                             start_date=start_date, end_date=end_date)
+            # Fetch inception metadata and price history concurrently
+            with ThreadPoolExecutor(max_workers=2) as fetch_pool:
+                f_meta = fetch_pool.submit(get_ticker_inception_metadata, ticker)
+                f_hist = fetch_pool.submit(
+                    get_history, ticker, period=actual_period,
+                    start_date=start_date, end_date=end_date
+                )
+                inception_meta = f_meta.result()
+                df = f_hist.result()
 
             total_days = len(df) if (df is not None and not df.empty) else 0
 
@@ -823,7 +852,7 @@ class StockPredictor:
             # 1. Temporal Leakage Prevention: dropna() without bfill()
             # Adaptive min_clean: allows young assets (50-120 days) to train cleanly
             min_clean = min(80 if not is_etf else 150, max(25, total_days - 35))
-            df_clean = df_feat[avail + ['Close']].dropna()
+            df_clean = df_feat[avail + ['Close']].replace([np.inf, -np.inf], np.nan).dropna()
             if len(df_clean) < min_clean:
                 return False, {
                     "error_type": "FEATURE_EXTRACTION_INSUFFICIENT",
@@ -846,46 +875,74 @@ class StockPredictor:
                 for i in range(n)
             ])
 
-            # 2. Temporal Leakage Prevention: Train/Test Split BEFORE Scaling
+            # 2. Temporal Leakage Prevention: Train/Test Split BEFORE Scaling (with purge embargo for overlapping horizon)
             split = int(len(X_raw) * 0.80)
-            X_tr_raw, X_te_raw = X_raw[:split], X_raw[split:]
-            y_tr, y_te = y[:split], y[split:]
+            split_tr = max(20, split - horizon) if split > horizon + 20 else split
+            X_tr_raw, X_te_raw = X_raw[:split_tr], X_raw[split:]
+            y_tr, y_te = y[:split_tr], y[split:]
 
             # Fit scaler strictly on training split
             self.scaler.fit(X_tr_raw)
             X_tr = self.scaler.transform(X_tr_raw)
             X_te = self.scaler.transform(X_te_raw)
 
-            # 3. Genuine Out-Of-Fold (OOF) Stacking on X_tr
+            # 3. Genuine Out-Of-Fold (OOF) Stacking on X_tr with horizon purge (parallelized across folds × models)
             pool = self._build_pool()
             n_splits = min(5, max(2, len(X_tr) // 12))
             kf = KFold(n_splits=n_splits, shuffle=False)
             oof_preds = {name: np.zeros(len(X_tr)) for name in pool.keys()}
 
+            oof_tasks = []
             for tr_idx, val_idx in kf.split(X_tr):
-                X_fold_tr, y_fold_tr = X_tr[tr_idx], y_tr[tr_idx]
-                X_fold_val = X_tr[val_idx]
+                val_min, val_max = val_idx[0], val_idx[-1]
+                purged_tr = np.array([
+                    idx for idx in tr_idx
+                    if idx < val_min - horizon or idx > val_max + horizon
+                ])
+                if len(purged_tr) < 10:
+                    purged_tr = tr_idx
                 for name, mdl in pool.items():
-                    try:
-                        fold_mdl = clone(mdl) if hasattr(mdl, 'get_params') else copy.deepcopy(mdl)
-                        fold_mdl.fit(X_fold_tr, y_fold_tr)
-                        oof_preds[name][val_idx] = fold_mdl.predict(X_fold_val)
-                    except Exception as fold_err:
-                        print(f"[ML OOF] {name} fold failed: {fold_err}")
+                    oof_tasks.append((name, mdl, purged_tr, val_idx))
 
-            # 4. Train final base models on FULL X_tr for test evaluation and production inference
-            self.models = {}
-            te_outs = []
-            valid_model_names = []
+            def _fit_oof(task):
+                name, mdl, purged_tr, val_idx = task
+                try:
+                    fold_mdl = _clone_model(mdl)
+                    fold_mdl.fit(X_tr[purged_tr], y_tr[purged_tr])
+                    return name, val_idx, fold_mdl.predict(X_tr[val_idx])
+                except Exception as fold_err:
+                    print(f"[ML OOF] {name} fold failed: {fold_err}")
+                    return None
 
-            for name, mdl in pool.items():
+            # 4. Train final base models on FULL X_tr concurrently with OOF tasks
+            def _fit_base(item):
+                name, mdl = item
                 try:
                     mdl.fit(X_tr, y_tr)
-                    self.models[name] = mdl
-                    te_outs.append(mdl.predict(X_te))
-                    valid_model_names.append(name)
+                    return name, mdl, mdl.predict(X_te)
                 except Exception as exc:
                     print(f"[ML] {name} skipped: {exc}")
+                    return name, None, None
+
+            with ThreadPoolExecutor(max_workers=8) as ml_exec:
+                oof_futures = [ml_exec.submit(_fit_oof, t) for t in oof_tasks]
+                base_futures = [ml_exec.submit(_fit_base, item) for item in pool.items()]
+
+                for fut in oof_futures:
+                    res = fut.result()
+                    if res is not None:
+                        name, val_idx, preds = res
+                        oof_preds[name][val_idx] = preds
+
+                self.models = {}
+                te_outs = []
+                valid_model_names = []
+                for fut in base_futures:
+                    name, mdl, pred_te = fut.result()
+                    if mdl is not None:
+                        self.models[name] = mdl
+                        te_outs.append(pred_te)
+                        valid_model_names.append(name)
 
             if not self.models:
                 return False, "All models failed to train"
@@ -899,8 +956,12 @@ class StockPredictor:
             mae   = float(mean_absolute_error(y_te, meta_preds))
             rmse  = float(np.sqrt(mean_squared_error(y_te, meta_preds)))
 
-            # 6. Walk-forward financial metrics (passes X_raw to eliminate scaler leakage)
-            wf = _walk_forward_metrics(X_raw, y, dict(pool), Ridge(alpha=1.0))
+            # 6. Walk-forward financial metrics (clones pool to avoid overwriting self.models)
+            wf_pool = {
+                name: (clone(mdl) if hasattr(mdl, 'get_params') else copy.deepcopy(mdl))
+                for name, mdl in pool.items()
+            }
+            wf = _walk_forward_metrics(X_raw, y, wf_pool, Ridge(alpha=1.0), embargo=horizon)
 
             # ── SHAP on best tree model ──
             shap_model = (self.models.get('xgboost')
@@ -950,11 +1011,14 @@ class StockPredictor:
                 live_q = get_quote(ticker)
                 if live_q and live_q.get('price') and float(live_q['price']) > 0:
                     live_price = float(live_q['price'])
-                    # If live quote price differs from last candle by >0.2%, sync latest bar
-                    if abs(float(df['Close'].iloc[-1]) - live_price) / float(df['Close'].iloc[-1]) > 0.002:
-                        now_dt = pd.Timestamp.now(tz='Asia/Kolkata')
+                    last_close = float(df['Close'].iloc[-1])
+                    if last_close > 0 and abs(last_close - live_price) / last_close > 0.002:
+                        is_indian_tk = ticker.upper().endswith(('.NS', '.BO')) or ticker.upper() in ('^NSEI', '^BSESN', '^NSEBANK', '^CNXIT')
+                        mkt_tz = 'Asia/Kolkata' if is_indian_tk else 'America/New_York'
+                        now_dt = pd.Timestamp.now(tz=mkt_tz)
                         last_dt = df.index[-1]
-                        if now_dt.date() > last_dt.date():
+                        last_dt_local = last_dt.tz_convert(mkt_tz) if getattr(last_dt, 'tzinfo', None) is not None else last_dt
+                        if now_dt.date() > last_dt_local.date():
                             today_bar = pd.DataFrame({
                                 'Open':   [live_q.get('prevClose') or live_price],
                                 'High':   [max(live_q.get('dayHigh') or live_price, live_price)],
@@ -978,7 +1042,7 @@ class StockPredictor:
             feature_fn = _create_etf_features if is_etf else _create_features
             df_feat    = feature_fn(df)
             avail      = [c for c in self.feature_cols if c in df_feat.columns]
-            df_clean   = df_feat[avail].dropna()
+            df_clean   = df_feat[avail].replace([np.inf, -np.inf], np.nan).dropna()
 
             min_recent = min(30 if is_etf else 15, max(5, len(df_clean)))
             if len(df_clean) < min_recent or len(df_clean) < 5:
@@ -1255,33 +1319,50 @@ def _cache_key(ticker, period, start_date, end_date, asset_type='EQUITY'):
     return f"{ticker}|{period}|{start_date}|{end_date}|{asset_type}"
 
 
-def get_ml_prediction(ticker, period='2y', start_date=None, end_date=None,
-                      news_sentiment: float = 0.0, asset_type: str = 'EQUITY'):
+def prepare_ml_model(ticker, period='2y', start_date=None, end_date=None,
+                     asset_type: str = 'EQUITY'):
+    """Returns a cached or freshly trained StockPredictor without running predict()."""
     global _MODEL_CACHE
     key = _cache_key(ticker, period, start_date, end_date, asset_type)
 
-    if key not in _MODEL_CACHE:
-        predictor = StockPredictor()
-        ok, result = predictor.train(
+    with _MODEL_CACHE_LOCK:
+        predictor = _MODEL_CACHE.get(key)
+        if predictor is not None:
+            _MODEL_CACHE.move_to_end(key)
+
+    if predictor is None:
+        new_predictor = StockPredictor()
+        ok, result = new_predictor.train(
             ticker, period=period,
             start_date=start_date, end_date=end_date,
             asset_type=asset_type
         )
         if not ok:
             return None, result
-        if len(_MODEL_CACHE) >= _CACHE_MAX:
-            _MODEL_CACHE.popitem(last=False)
-        _MODEL_CACHE[key] = predictor
-    else:
-        _MODEL_CACHE.move_to_end(key)
+        with _MODEL_CACHE_LOCK:
+            if len(_MODEL_CACHE) >= _CACHE_MAX:
+                _MODEL_CACHE.popitem(last=False)
+            _MODEL_CACHE[key] = new_predictor
+            predictor = new_predictor
 
-    return _MODEL_CACHE[key].predict(ticker, news_sentiment=news_sentiment)
+    return predictor, None
+
+
+def get_ml_prediction(ticker, period='2y', start_date=None, end_date=None,
+                      news_sentiment: float = 0.0, asset_type: str = 'EQUITY'):
+    predictor, error = prepare_ml_model(
+        ticker, period=period, start_date=start_date, end_date=end_date, asset_type=asset_type
+    )
+    if error is not None or predictor is None:
+        return None, error
+    return predictor.predict(ticker, news_sentiment=news_sentiment)
 
 
 def retrain_model(ticker, period='2y', start_date=None, end_date=None,
                   asset_type: str = 'EQUITY'):
     key = _cache_key(ticker, period, start_date, end_date, asset_type)
-    _MODEL_CACHE.pop(key, None)
+    with _MODEL_CACHE_LOCK:
+        _MODEL_CACHE.pop(key, None)
     return get_ml_prediction(ticker, period=period,
                              start_date=start_date, end_date=end_date,
                              asset_type=asset_type)

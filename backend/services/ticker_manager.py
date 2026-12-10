@@ -83,6 +83,8 @@ def get_sync_metadata():
 
 def save_sync_metadata(data):
     """Persists sync metadata atomically to prevent corrupted reads."""
+    if os.getenv("VERCEL"):
+        return
     target = os.path.join(REPO_ROOT, "backend", "data", "sync_metadata.json")
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -103,6 +105,13 @@ def sync_latest_listings_if_needed(force: bool = False, min_interval_hours: int 
     and updates JSON files on disk.
     """
     global TICKER_LIST, SECTOR_MAP, _ticker_list_loaded
+
+    if os.getenv("VERCEL"):
+        return {
+            "synced": False,
+            "reason": "Ticker disk sync is disabled in serverless environments.",
+            "total_instruments": len(TICKER_LIST),
+        }
 
     with _sync_lock:
         meta = get_sync_metadata()
@@ -201,7 +210,7 @@ def start_periodic_ticker_sync(interval_hours: int = 48, check_frequency_seconds
     the alternate day (48h) sync interval has elapsed, automatically updating the catalog.
     """
     global _periodic_sync_started
-    if _periodic_sync_started:
+    if _periodic_sync_started or os.getenv("VERCEL"):
         return None
     _periodic_sync_started = True
 

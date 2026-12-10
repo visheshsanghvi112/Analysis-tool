@@ -25,8 +25,17 @@ import {
   Info
 } from 'lucide-react';
 import InfoBadge from './InfoBadge';
+import { API_BASE_URL } from '../config';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? 'http://localhost:8000' : 'https://stock-analysis-backend-seven.vercel.app');
+const getSafeHref = (rawUrl) => {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    const parsed = new URL(rawUrl, typeof window !== 'undefined' ? window.location.origin : 'https://localhost');
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+};
 
 export default function AdvancedNews({ ticker, companyName }) {
   const [newsData, setNewsData] = useState(null);
@@ -41,7 +50,7 @@ export default function AdvancedNews({ ticker, companyName }) {
     setError(null);
     
     try {
-      const url = `${API_BASE_URL}/api/advanced-news?ticker=${ticker}${companyName ? `&company_name=${encodeURIComponent(companyName)}` : ''}`;
+      const url = `${API_BASE_URL}/api/advanced-news?ticker=${encodeURIComponent(ticker)}${companyName ? `&company_name=${encodeURIComponent(companyName)}` : ''}`;
       const res = await fetch(url);
       const json = await res.json();
       
@@ -537,12 +546,15 @@ export default function AdvancedNews({ ticker, companyName }) {
             
             {filteredArticles.length > 0 ? (
               <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-                {filteredArticles.slice(0, 10).map((article, idx) => (
+                {filteredArticles.slice(0, 10).map((article, idx) => {
+                  const safeHref = getSafeHref(article.link);
+                  return (
                   <a
                     key={idx}
-                    href={article.link}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    href={safeHref || '#'}
+                    target={safeHref ? '_blank' : undefined}
+                    rel={safeHref ? 'noopener noreferrer' : undefined}
+                    onClick={!safeHref ? (e) => e.preventDefault() : undefined}
                     className="block p-3 rounded-xl bg-white/[0.03] border border-white/[0.06] hover:bg-white/[0.06] hover:border-white/[0.12] transition group"
                   >
                     <div className="flex items-start gap-2.5">
@@ -596,7 +608,8 @@ export default function AdvancedNews({ ticker, companyName }) {
                       </div>
                     </div>
                   </a>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="text-center py-6 text-slate-500">

@@ -622,6 +622,8 @@ export default function PortfolioTracker() {
   const [intelError, setIntelError] = useState(null);
 
   // Persist to localStorage with multi-portfolio support
+  const isHydratedRef = useRef(false);
+
   useEffect(() => {
     try {
       const savedMulti = JSON.parse(localStorage.getItem(MULTI_PORTFOLIO_KEY));
@@ -633,6 +635,7 @@ export default function PortfolioTracker() {
         if (actP?.rows?.length) {
           setRows(actP.rows);
         }
+        isHydratedRef.current = true;
         return;
       }
       // Migration from single portfolio key
@@ -648,21 +651,24 @@ export default function PortfolioTracker() {
         setRows(legacy);
       }
     } catch {}
+    isHydratedRef.current = true;
   }, []);
 
-  // Sync rows back to active portfolio and localStorage
+  // Sync rows back to active portfolio and localStorage (skip initial mount before hydration)
   useEffect(() => {
-    setPortfolios(prev => {
-      const updated = prev.map(p => p.id === activePortfolioId ? { ...p, rows } : p);
-      try {
-        localStorage.setItem(MULTI_PORTFOLIO_KEY, JSON.stringify({
-          activeId: activePortfolioId,
-          portfolios: updated,
-        }));
-      } catch {}
-      return updated;
-    });
+    if (!isHydratedRef.current) return;
+    setPortfolios(prev => prev.map(p => p.id === activePortfolioId ? { ...p, rows } : p));
   }, [rows, activePortfolioId]);
+
+  useEffect(() => {
+    if (!isHydratedRef.current) return;
+    try {
+      localStorage.setItem(MULTI_PORTFOLIO_KEY, JSON.stringify({
+        activeId: activePortfolioId,
+        portfolios,
+      }));
+    } catch {}
+  }, [portfolios, activePortfolioId]);
 
   const switchPortfolio = (targetId) => {
     if (targetId === activePortfolioId) return;
@@ -1459,9 +1465,9 @@ export default function PortfolioTracker() {
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-slate-100">{h.qty}</td>
-                        <td className="px-3 py-2.5 text-slate-100">₹{h.buy_price.toLocaleString('en-IN')}</td>
+                        <td className="px-3 py-2.5 text-slate-100">₹{h.buy_price != null ? h.buy_price.toLocaleString('en-IN') : '—'}</td>
                         <td className="px-3 py-2.5 text-slate-100 font-medium">
-                          <div>₹{h.live_price.toLocaleString('en-IN')}</div>
+                          <div>₹{h.live_price != null ? h.live_price.toLocaleString('en-IN') : '—'}</div>
                           {h.price_date && (
                             <div className="text-[8px] text-slate-500 font-mono mt-0.5 leading-none" title="Last trade time on exchange">
                               {fmtPriceDate(h.price_date)}
@@ -1511,8 +1517,22 @@ export default function PortfolioTracker() {
                                   )}
                                 </div>
                                 <div className="flex justify-between items-center text-[9px] text-slate-400">
-                                  <span>From 52w Low: <span className="text-emerald-400 font-bold">+{(((h.live_price - h.low_52w) / h.low_52w) * 100).toFixed(1)}%</span></span>
-                                  <span>From 52w High: <span className="text-rose-400 font-bold">{(((h.live_price - h.high_52w) / h.high_52w) * 100).toFixed(1)}%</span></span>
+                                  <span>
+                                    From 52w Low:{' '}
+                                    <span className="text-emerald-400 font-bold">
+                                      {h.low_52w > 0 && h.live_price != null
+                                        ? `+${(((h.live_price - h.low_52w) / h.low_52w) * 100).toFixed(1)}%`
+                                        : '—'}
+                                    </span>
+                                  </span>
+                                  <span>
+                                    From 52w High:{' '}
+                                    <span className="text-rose-400 font-bold">
+                                      {h.high_52w > 0 && h.live_price != null
+                                        ? `${(((h.live_price - h.high_52w) / h.high_52w) * 100).toFixed(1)}%`
+                                        : '—'}
+                                    </span>
+                                  </span>
                                 </div>
                               </div>
 
@@ -1896,7 +1916,7 @@ export default function PortfolioTracker() {
                                   }, {
                                     label: 'Capital Needed', value: fmtINR(ins.avg_down.add_cost),
                                   }, {
-                                    label: 'New Avg Cost', value: `₹${ins.avg_down.new_avg_price.toLocaleString('en-IN')}`,
+                                    label: 'New Avg Cost', value: ins.avg_down.new_avg_price != null ? `₹${ins.avg_down.new_avg_price.toLocaleString('en-IN')}` : '—',
                                   }, {
                                     label: 'Need to Break Even', value: `+${fmt(ins.avg_down.new_gain_to_breakeven_pct)}%`,
                                   }].map(m => (

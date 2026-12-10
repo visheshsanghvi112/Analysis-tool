@@ -50,12 +50,13 @@ function HighlightedText({ text, query }) {
   if (!regexStr) return <span>{text}</span>;
 
   const regex = new RegExp(`(${regexStr})`, 'gi');
+  const testRegex = new RegExp(`^(${regexStr})$`, 'i');
   const parts = text.split(regex);
 
   return (
     <span>
       {parts.map((part, i) => 
-        regex.test(part) ? (
+        testRegex.test(part) ? (
           <mark key={i} style={{ background: '#3b82f640', color: '#ffffff', borderRadius: '2px', padding: '0 2px', fontWeight: 700 }}>
             {part}
           </mark>
@@ -354,15 +355,15 @@ export default function BrowsePage() {
     }
   }, []);
 
-  // Fetch screener data on mount or tab change
+  // Fetch screener data once on mount (user can click Retry manually on error)
   useEffect(() => {
-    if (!screenerData && !screenerLoading) {
+    if (!screenerData && !screenerLoading && !screenerError) {
       const t = setTimeout(() => {
         fetchScreenerData();
       }, 0);
       return () => clearTimeout(t);
     }
-  }, [screenerData, screenerLoading, fetchScreenerData]);
+  }, [screenerData, screenerLoading, screenerError, fetchScreenerData]);
 
   const handleSelect = useCallback((symbol) => {
     router.push(`/?ticker=${encodeURIComponent(symbol)}`);

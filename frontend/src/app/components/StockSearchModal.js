@@ -322,7 +322,7 @@ export default function StockSearchModal({ isOpen, onClose, onSelect, currentTic
 
   return (
     <div 
-      className="fixed inset-0 z-50 flex items-start justify-center pt-4 sm:pt-20 p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-150"
+      className="fixed inset-0 z-[120] flex items-start justify-center pt-4 sm:pt-20 p-2 sm:p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-150"
       onClick={onClose}
     >
       <div 

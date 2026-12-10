@@ -52,7 +52,19 @@ def _clamp(value: float, lo: float, hi: float) -> float:
 
 
 def _pct(value: Optional[float]) -> Optional[float]:
-    return None if value is None else value * 100.0 if abs(value) <= 2.0 else value
+    return None if value is None else value
+
+
+def _pct_field(ctx: Dict[str, Any], pct_key: str, ratio_key: Optional[str] = None) -> Optional[float]:
+    """Read a percentage field without inflating *_pct values; only scale ratio fallbacks in [-1, 1]."""
+    if pct_key in ctx and ctx.get(pct_key) is not None:
+        return _num(ctx.get(pct_key))
+    if ratio_key and ratio_key in ctx and ctx.get(ratio_key) is not None:
+        val = _num(ctx.get(ratio_key))
+        if val is None:
+            return None
+        return val * 100.0 if abs(val) <= 1.0 else val
+    return None
 
 
 def _direction_from_points(points: int) -> str:
@@ -176,9 +188,9 @@ def evaluate_fundamental_desk(ctx: Dict[str, Any]) -> DeskResult:
     val_status = ctx.get("valuation_status")
     val_data_status = ctx.get("valuation_data_status", ctx.get("data_status"))
     assumption_status = ctx.get("assumption_status")
-    roe = _pct(_num(ctx.get("roe_pct", ctx.get("roe"))))
-    revenue_growth = _pct(_num(ctx.get("revenue_growth_pct", ctx.get("revenue_growth"))))
-    op_margin = _pct(_num(ctx.get("operating_margin_pct", ctx.get("operating_margin"))))
+    roe = _pct_field(ctx, "roe_pct", "roe")
+    revenue_growth = _pct_field(ctx, "revenue_growth_pct", "revenue_growth")
+    op_margin = _pct_field(ctx, "operating_margin_pct", "operating_margin")
     debt_to_equity = _num(ctx.get("debt_to_equity"))
     pe_percentile = _num(ctx.get("pe_percentile"))
     ev_ebitda_percentile = _num(ctx.get("ev_ebitda_percentile"))
@@ -305,7 +317,7 @@ def evaluate_technical_desk(ctx: Dict[str, Any]) -> DeskResult:
     ema21 = _num(ctx.get("ema21"))
     ema200 = _num(ctx.get("ema200"))
     rsi = _num(ctx.get("rsi14", ctx.get("rsi")))
-    momentum30 = _pct(_num(ctx.get("momentum_30d_pct", ctx.get("momentum_30d"))))
+    momentum30 = _pct_field(ctx, "momentum_30d_pct", "momentum_30d")
     rvol = _num(ctx.get("rvol"))
     orb = str(ctx.get("orb_status", "")).upper()
     supertrend = str(ctx.get("supertrend_direction", "")).upper()
@@ -550,8 +562,8 @@ def evaluate_risk_gate(ctx: Any) -> RiskGateResult:
     elif not isinstance(ctx, dict):
         ctx = dict(ctx)
     volatility_percentile = _num(ctx.get("volatility_percentile"))
-    atr_pct = _pct(_num(ctx.get("atr_pct")))
-    max_drawdown_pct = _pct(_num(ctx.get("max_drawdown_pct", ctx.get("max_drawdown"))))
+    atr_pct = _pct_field(ctx, "atr_pct")
+    max_drawdown_pct = _pct_field(ctx, "max_drawdown_pct", "max_drawdown")
     event_days = _num(ctx.get("next_event_days"))
     freshness = _num(ctx.get("price_freshness_sec"))
     orderbook_available = _bool(ctx.get("orderbook_available"))
@@ -689,7 +701,7 @@ def _conflict_value_trap(ctx: Dict[str, Any]) -> ConflictResult:
     fair_value = _num(ctx.get("fair_value"))
     price = _num(ctx.get("price"))
     ema200 = _num(ctx.get("ema200"))
-    momentum = _pct(_num(ctx.get("momentum_30d_pct", ctx.get("momentum_30d"))))
+    momentum = _pct_field(ctx, "momentum_30d_pct", "momentum_30d")
 
     upside = fair_value / price - 1 if fair_value is not None and price not in (None, 0) else None
     below_ema = price is not None and ema200 not in (None, 0) and price < ema200

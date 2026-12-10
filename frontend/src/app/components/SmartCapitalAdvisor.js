@@ -7,7 +7,7 @@ import {
   BarChart3, ShieldCheck, Lightbulb, X, Sparkles, Info, Eye, Download
 } from 'lucide-react';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname === 'localhost' ? 'http://localhost:8000' : 'https://stock-analysis-backend-seven.vercel.app');
+import { API_BASE_URL } from '../config';
 
 const fmt    = (n, d = 2) => n == null ? 'N/A' : Number(n).toFixed(d);
 const fmtVal = (n, currSym = '₹', loc = 'en-IN') => n == null ? 'N/A' : `${currSym}${Number(n).toLocaleString(loc, { maximumFractionDigits: 0 })}`;

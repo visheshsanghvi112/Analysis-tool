@@ -9,6 +9,7 @@ Key improvements over v2:
   - Rich action text custom-tailored for fresh buys vs averaging down.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from yf_client import get_quote, get_history, get_info
 from news_intelligence import get_advanced_news_analysis
@@ -56,15 +57,38 @@ def _macd(close):
 
 def _compute_stock_profile(ticker: str, buy_price: float, qty: float) -> dict:
     """
-    Builds a rich signal profile for one holding using yfinance data.
+    Builds a rich signal profile for one holding using parallelized yfinance/news fetches.
     """
-    price_date = ""
-    try:
-        q = get_quote(ticker) or {}
-        live_px = float(q.get("price") or buy_price)
-        price_date = q.get("price_date") or ""
-    except Exception:
-        live_px = buy_price
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        fq = pool.submit(get_quote, ticker)
+        fh = pool.submit(get_history, ticker, period="1y")
+        fi = pool.submit(get_info, ticker)
+        fn = pool.submit(get_advanced_news_analysis, ticker)
+
+        price_date = ""
+        try:
+            q = fq.result() or {}
+            live_px = float(q.get("price") or buy_price)
+            price_date = q.get("price_date") or ""
+        except Exception:
+            live_px = buy_price
+
+        try:
+            df = fh.result()
+        except Exception:
+            df = None
+
+        try:
+            info = fi.result() or {}
+        except Exception:
+            info = {}
+
+        sentiment = 0.0
+        try:
+            nd = fn.result() or {}
+            sentiment = float(nd.get("sentiment", {}).get("overall_sentiment", 0.0) or 0.0)
+        except Exception:
+            pass
 
     pnl_pct = (live_px - buy_price) / buy_price * 100 if buy_price > 0 else 0.0
     in_loss  = pnl_pct < -0.5
@@ -78,11 +102,15 @@ def _compute_stock_profile(ticker: str, buy_price: float, qty: float) -> dict:
     vol_spike = False
     vol_3m    = None
     momentum  = None
-    pe_ratio  = None
-    sector    = None
+    pe_ratio  = info.get("trailingPE")
+    sector    = info.get("sector")
+    if pe_ratio:
+        try:
+            pe_ratio = round(float(pe_ratio), 1)
+        except Exception:
+            pe_ratio = None
 
     try:
-        df = get_history(ticker, period="1y")
         if df is not None and len(df) > 60:
             close = df["Close"]
             vol   = df.get("Volume")
@@ -124,24 +152,6 @@ def _compute_stock_profile(ticker: str, buy_price: float, qty: float) -> dict:
             if len(close) > 22:
                 prev_close_22 = float(close.iloc[-22])
                 momentum = round(float((close.iloc[-1] / prev_close_22 - 1) * 100), 2) if prev_close_22 > 0 else 0.0
-    except Exception:
-        pass
-
-    # ── P/E from yfinance info ────────────────────────────────────────────────
-    try:
-        info     = get_info(ticker)
-        pe_ratio = info.get("trailingPE")
-        sector   = info.get("sector")
-        if pe_ratio:
-            pe_ratio = round(float(pe_ratio), 1)
-    except Exception:
-        pass
-
-    # ── Sentiment ─────────────────────────────────────────────────────────────
-    sentiment = 0.0
-    try:
-        nd = get_advanced_news_analysis(ticker, max_articles=5)
-        sentiment = float(nd.get("aggregate", {}).get("avg_sentiment", 0))
     except Exception:
         pass
 
@@ -423,10 +433,11 @@ def allocate_capital(holdings: list, floating_capital: float, horizon_days: int,
             }
         }
 
-    profiles = []
-    for h in target_list:
-        p = _compute_stock_profile(h["ticker"].strip().upper(), h["buy_price"], h["qty"])
-        profiles.append(p)
+    with ThreadPoolExecutor(max_workers=min(len(target_list), 10)) as pool:
+        profiles = list(pool.map(
+            lambda h: _compute_stock_profile(h["ticker"].strip().upper(), h["buy_price"], h["qty"]),
+            target_list,
+        ))
 
     # Filter based on mode
     if mode == "recovery":

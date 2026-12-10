@@ -4,15 +4,24 @@
 # Uses Yahoo's undocumented but stable v8/v10 JSON endpoints.
 # ============================================================
 
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from typing import Dict, Optional
 import requests
+from requests.adapters import HTTPAdapter
 import pandas as pd
 import numpy as np
 from datetime import datetime, timezone, timedelta
 import time
+from urllib.parse import quote as url_quote
 from utils.cache import cache_ttl
 
-_SESSION = requests.Session()
-_SESSION.headers.update({
+_CRUMB_LOCK = threading.RLock()
+_THREAD_LOCAL = threading.local()
+_TICKER_RE = re.compile(r"^[\^A-Za-z0-9&.=\-]{1,24}$")
+
+_DEFAULT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -21,25 +30,51 @@ _SESSION.headers.update({
     "Accept": "application/json",
     "Accept-Language": "en-US,en;q=0.9",
     "Referer": "https://finance.yahoo.com/",
-})
+}
+
+
+def _safe_ticker(ticker: str) -> str:
+    clean = (ticker or "").strip()
+    if not clean or not _TICKER_RE.match(clean):
+        return ""
+    return url_quote(clean, safe="^.")
+
+
+def _get_session() -> requests.Session:
+    """Returns a thread-local requests.Session with pooled HTTP keep-alive connections."""
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.headers.update(_DEFAULT_HEADERS)
+        adapter = HTTPAdapter(pool_connections=32, pool_maxsize=32)
+        sess.mount("https://", adapter)
+        sess.mount("http://", adapter)
+        if _CRUMB_COOKIES:
+            sess.cookies.update(_CRUMB_COOKIES)
+        _THREAD_LOCAL.session = sess
+    return sess
+
 
 _CHART_URL  = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
 _QUOTE_URL  = "https://query1.finance.yahoo.com/v10/finance/quoteSummary/{ticker}"
 
 
 def _get(url, params=None, retries=2):
-    """GET with simple retry logic."""
+    """Lock-free per-thread pooled GET with fast retry backoff."""
+    sess = _get_session()
     for attempt in range(retries + 1):
         try:
-            r = _SESSION.get(url, params=params, timeout=15)
+            r = sess.get(url, params=params, timeout=10)
             if r.status_code == 200:
                 return r.json()
             if r.status_code == 429 and attempt < retries:
-                time.sleep(1.5)
+                time.sleep(0.5 * (attempt + 1))
                 continue
+            if r.status_code in (401, 403):
+                return None
         except Exception:
             if attempt < retries:
-                time.sleep(1)
+                time.sleep(0.3 * (attempt + 1))
     return None
 
 
@@ -71,8 +106,11 @@ def get_history(ticker: str, period: str = None, interval: str = "1d", start_dat
         else:
             params["range"] = "1y"
 
+    safe_tk = _safe_ticker(ticker)
+    if not safe_tk:
+        return pd.DataFrame()
     data = _get(
-        _CHART_URL.format(ticker=ticker),
+        _CHART_URL.format(ticker=safe_tk),
         params=params,
     )
     if not data:
@@ -88,13 +126,23 @@ def get_history(ticker: str, period: str = None, interval: str = "1d", start_dat
         adjclose_list = r["indicators"].get("adjclose", [{}])
         adjclose = adjclose_list[0].get("adjclose", []) if adjclose_list else []
 
+        # Use the instrument's exchange timezone so US sessions never split at IST midnight
+        t_upper = (ticker or "").upper()
+        is_indian_sym = t_upper.endswith((".NS", ".BO")) or t_upper in ("^NSEI", "^BSESN", "^NSEBANK", "^CNXIT")
+        meta_tz = (r.get("meta") or {}).get("exchangeTimezoneName")
+        target_tz = "Asia/Kolkata" if is_indian_sym else (meta_tz or "America/New_York")
+        try:
+            idx = pd.to_datetime(timestamps, unit="s", utc=True).tz_convert(target_tz)
+        except Exception:
+            idx = pd.to_datetime(timestamps, unit="s", utc=True).tz_convert("Asia/Kolkata" if is_indian_sym else "America/New_York")
+
         df = pd.DataFrame({
             "Open":   quote.get("open",   []),
             "High":   quote.get("high",   []),
             "Low":    quote.get("low",    []),
             "Close":  quote.get("close",  []),
             "Volume": quote.get("volume", []),
-        }, index=pd.to_datetime(timestamps, unit="s", utc=True).tz_convert("Asia/Kolkata"))
+        }, index=idx)
 
         if adjclose:
             df["Adj Close"] = adjclose
@@ -120,10 +168,11 @@ def get_ticker_inception_metadata(ticker: str) -> dict:
     - is_newly_listed: bool (true if listed <= 2 years ago)
     """
     ticker_clean = ticker.strip().upper()
+    safe_tk = _safe_ticker(ticker_clean)
     data = _get(
-        _CHART_URL.format(ticker=ticker_clean),
+        _CHART_URL.format(ticker=safe_tk),
         params={"interval": "1d", "range": "max"},
-    )
+    ) if safe_tk else None
     if not data or "chart" not in data or not data["chart"].get("result"):
         return {
             "ticker": ticker_clean,
@@ -201,8 +250,11 @@ def get_quote(ticker: str) -> dict:
     Fields: price, prevClose, dayHigh, dayLow, volume, marketCap,
             change, changePct, timestamp
     """
+    safe_tk = _safe_ticker(ticker)
+    if not safe_tk:
+        return {}
     data = _get(
-        _CHART_URL.format(ticker=ticker),
+        _CHART_URL.format(ticker=safe_tk),
         params={"interval": "1d", "range": "2d"},
     )
     if not data:
@@ -275,25 +327,28 @@ def get_quote(ticker: str) -> dict:
 
 
 _CRUMB = None
+_CRUMB_COOKIES = None
+
 
 def _ensure_crumb():
-    global _CRUMB
-    if _CRUMB is not None:
-        return _CRUMB
-    try:
-        # Fetch fc.yahoo.com to set cookies
-        _SESSION.get("https://fc.yahoo.com", headers={"Accept": "*/*"}, timeout=10)
-        # Fetch crumb with overridden Accept header (since it returns text/plain, which causes 406 with Accept: application/json)
-        r = _SESSION.get("https://query2.finance.yahoo.com/v1/test/getcrumb", headers={"Accept": "*/*"}, timeout=10)
-        if r.status_code == 200:
-            _CRUMB = r.text.strip()
-            print(f"Initialized Yahoo Finance crumb: {_CRUMB}")
+    global _CRUMB, _CRUMB_COOKIES
+    with _CRUMB_LOCK:
+        if _CRUMB is not None:
+            sess = _get_session()
+            if _CRUMB_COOKIES:
+                sess.cookies.update(_CRUMB_COOKIES)
             return _CRUMB
-        else:
-            print(f"Crumb request failed with status {r.status_code}: {r.text[:200]}")
-    except Exception as e:
-        print(f"Failed to fetch Yahoo Finance crumb: {e}")
-    return None
+        try:
+            sess = _get_session()
+            sess.get("https://fc.yahoo.com", headers={"Accept": "*/*"}, timeout=8)
+            r = sess.get("https://query2.finance.yahoo.com/v1/test/getcrumb", headers={"Accept": "*/*"}, timeout=8)
+            if r.status_code == 200:
+                _CRUMB = r.text.strip()
+                _CRUMB_COOKIES = sess.cookies.get_dict()
+                return _CRUMB
+        except Exception as e:
+            print(f"Failed to fetch Yahoo Finance crumb: {e}")
+        return None
 
 
 @cache_ttl(seconds=3600)
@@ -303,24 +358,28 @@ def get_info(ticker: str) -> dict:
     + financialData modules).
     """
     global _CRUMB
+    safe_tk = _safe_ticker(ticker)
+    if not safe_tk:
+        return {}
     crumb = _ensure_crumb()
     params = {"modules": "price,defaultKeyStatistics,financialData,summaryDetail,assetProfile"}
     if crumb:
         params["crumb"] = crumb
 
     data = _get(
-        _QUOTE_URL.format(ticker=ticker),
+        _QUOTE_URL.format(ticker=safe_tk),
         params=params,
     )
 
     # If unauthorized, try resetting crumb and retrying once
-    if not data and _CRUMB is not None:
-        _CRUMB = None
+    if not data:
+        with _CRUMB_LOCK:
+            _CRUMB = None
         crumb = _ensure_crumb()
         if crumb:
             params["crumb"] = crumb
             data = _get(
-                _QUOTE_URL.format(ticker=ticker),
+                _QUOTE_URL.format(ticker=safe_tk),
                 params=params,
             )
 
@@ -372,52 +431,112 @@ def get_info(ticker: str) -> dict:
 # ─────────────────────────────────────────────────────────────
 # Asset type detection — ETF, EQUITY, INDEX
 # ─────────────────────────────────────────────────────────────
-def get_asset_type(ticker: str) -> str:
+_GLOBAL_ETFS = frozenset({
+    "SPY", "QQQ", "VOO", "IVV", "VTI", "IWM", "DIA", "GLD", "SLV",
+    "ARKK", "SMH", "XLF", "XLE", "XLK", "EEM", "VEA", "VWO", "SCHD",
+    "TLT", "IEF", "SHY", "XBI", "IBB", "VNQ", "VIG", "VYM",
+})
+
+_ETF_PATTERNS = (
+    "BEES", "MON100", "MONQ50", "MAFANG", "CPSEETF", "GOLDETF",
+    "SILVETF", "ITBEES", "BANKBEES", "LIQUIDBEES", "SILVERBEES",
+    "JUNIORBEES", "SETFNN50", "KOTAKNV20", "MID150BEES", "HDFCNIFTY",
+    "ICICINIFTY", "NIFTYETF", "KOTAKBKETF", "Q50", "NV20",
+)
+
+_ASSET_TYPE_CACHE: Dict[str, str] = {}
+_TICKER_ASSET_MAP: Optional[Dict[str, str]] = None
+_ASSET_MAP_LOCK = threading.Lock()
+
+
+def _get_ticker_asset_map() -> Dict[str, str]:
+    """Lazily builds an O(1) symbol -> asset_type lookup from TICKER_LIST."""
+    global _TICKER_ASSET_MAP
+    if _TICKER_ASSET_MAP is not None:
+        return _TICKER_ASSET_MAP
+    with _ASSET_MAP_LOCK:
+        if _TICKER_ASSET_MAP is not None:
+            return _TICKER_ASSET_MAP
+        mapping: Dict[str, str] = {}
+        try:
+            from services.ticker_manager import TICKER_LIST
+            for entry in TICKER_LIST:
+                sym = (entry.get("symbol") or "").upper()
+                if not sym:
+                    continue
+                t_val = (entry.get("type") or "").upper()
+                s_val = (entry.get("sector") or "").upper()
+                name_val = f" {(entry.get('name') or '').upper()} "
+                if (
+                    "ETF" in t_val
+                    or s_val == "ETF"
+                    or " ETF " in name_val
+                    or " BEES " in name_val
+                ):
+                    mapping[sym] = "ETF"
+                elif t_val == "INDEX" or sym.startswith("^"):
+                    mapping[sym] = "INDEX"
+                else:
+                    mapping[sym] = "EQUITY"
+        except Exception:
+            pass
+        _TICKER_ASSET_MAP = mapping
+        return _TICKER_ASSET_MAP
+
+
+def get_asset_type(ticker: str, info: Optional[Dict] = None) -> str:
     """
     Returns 'ETF', 'EQUITY', 'INDEX', or 'MUTUALFUND'.
     Accurately identifies ETFs for both global markets (quoteType=='ETF')
     and Indian markets (where NSE/BSE lists ETFs under quoteType=='EQUITY').
+    Fast-paths ^ indices, known ETF patterns/sets, and the in-memory TICKER_LIST
+    catalog before falling back to Yahoo Finance get_info() (or caller-supplied info).
     """
-    t = ticker.upper()
+    t = ticker.strip().upper()
     if t.startswith("^"):
         return "INDEX"
 
-    info = get_info(ticker)
+    cached = _ASSET_TYPE_CACHE.get(t)
+    if cached is not None:
+        return cached
+
+    clean_t = t.replace(".NS", "").replace(".BO", "")
+    if clean_t in _GLOBAL_ETFS or t in _GLOBAL_ETFS:
+        _ASSET_TYPE_CACHE[t] = "ETF"
+        return "ETF"
+
+    if any(p in t for p in _ETF_PATTERNS) or t.endswith("ETF.NS") or t.endswith("ETF.BO"):
+        _ASSET_TYPE_CACHE[t] = "ETF"
+        return "ETF"
+
+    catalog_hit = _get_ticker_asset_map().get(t)
+    if catalog_hit is not None:
+        _ASSET_TYPE_CACHE[t] = catalog_hit
+        return catalog_hit
+
+    if info is None:
+        info = get_info(ticker) or {}
     qt = (info.get("quoteType") or "").upper()
     if qt == "ETF":
+        _ASSET_TYPE_CACHE[t] = "ETF"
         return "ETF"
     if qt == "INDEX":
+        _ASSET_TYPE_CACHE[t] = "INDEX"
         return "INDEX"
     if qt == "MUTUALFUND":
+        _ASSET_TYPE_CACHE[t] = "MUTUALFUND"
         return "MUTUALFUND"
-
-    GLOBAL_ETFS = {
-        "SPY", "QQQ", "VOO", "IVV", "VTI", "IWM", "DIA", "GLD", "SLV",
-        "ARKK", "SMH", "XLF", "XLE", "XLK", "EEM", "VEA", "VWO", "SCHD",
-        "TLT", "IEF", "SHY", "XBI", "IBB", "VNQ", "VIG", "VYM"
-    }
-    clean_t = t.replace(".NS", "").replace(".BO", "")
-    if clean_t in GLOBAL_ETFS or t in GLOBAL_ETFS:
-        return "ETF"
-
-    # Known Indian & Global ETF ticker patterns
-    ETF_PATTERNS = [
-        "BEES", "MON100", "MONQ50", "MAFANG", "CPSEETF", "GOLDETF",
-        "SILVETF", "ITBEES", "BANKBEES", "LIQUIDBEES", "SILVERBEES",
-        "JUNIORBEES", "SETFNN50", "KOTAKNV20", "MID150BEES", "HDFCNIFTY",
-        "ICICINIFTY", "NIFTYETF", "KOTAKBKETF", "Q50", "NV20",
-    ]
-    if any(p in t for p in ETF_PATTERNS) or t.endswith("ETF.NS") or t.endswith("ETF.BO"):
-        return "ETF"
 
     # Check longName / shortName for ETF indicators (e.g. "Nippon India ETF Nifty 50 BeES")
     names = [info.get("longName") or "", info.get("shortName") or ""]
     for name in names:
         upper_name = f" {name.upper()} "
         if " ETF " in upper_name or upper_name.endswith(" ETF ") or " BEES " in upper_name:
+            _ASSET_TYPE_CACHE[t] = "ETF"
             return "ETF"
 
     if qt in ("EQUITY", "STOCK"):
+        _ASSET_TYPE_CACHE[t] = "EQUITY"
         return "EQUITY"
 
     return "EQUITY"
@@ -596,8 +715,11 @@ def get_etf_holdings(ticker: str) -> dict:
     if crumb:
         params["crumb"] = crumb
 
+    safe_tk = _safe_ticker(t)
+    if not safe_tk:
+        return {"holdings": [], "sectors": []}
     data = _get(
-        _QUOTE_URL.format(ticker=t),
+        _QUOTE_URL.format(ticker=safe_tk),
         params=params,
     )
     if not data:
@@ -687,16 +809,33 @@ def get_fundamentals_data(ticker: str) -> dict:
     if crumb:
         params["crumb"] = crumb
 
-    def _fetch():
-        return _get(_QUOTE_URL.format(ticker=ticker), params=params)
+    safe_tk = _safe_ticker(ticker)
+    if not safe_tk:
+        return {}
 
-    data = _fetch()
-    if not data and _CRUMB is not None:
-        _CRUMB = None
-        crumb2 = _ensure_crumb()
-        if crumb2:
-            params["crumb"] = crumb2
-        data = _fetch()
+    def _fetch_quote_summary():
+        res = _get(_QUOTE_URL.format(ticker=safe_tk), params=params)
+        if not res:
+            with _CRUMB_LOCK:
+                _CRUMB = None
+            crumb2 = _ensure_crumb()
+            if crumb2:
+                params["crumb"] = crumb2
+            res = _get(_QUOTE_URL.format(ticker=safe_tk), params=params)
+        return res
+
+    def _fetch_5y_chart():
+        return _get(
+            _CHART_URL.format(ticker=safe_tk),
+            params={"interval": "1d", "range": "5y", "events": "dividends"},
+        )
+
+    # Fetch quoteSummary and 5y chart+dividends in parallel (1 roundtrip instead of 5)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_summary = pool.submit(_fetch_quote_summary)
+        f_chart = pool.submit(_fetch_5y_chart)
+        data = f_summary.result()
+        chart_data = f_chart.result()
 
     if not data:
         return {}
@@ -799,13 +938,9 @@ def get_fundamentals_data(ticker: str) -> dict:
             except Exception:
                 pass
 
-        # ── 4. Dividend history from v8 chart (with events) ─────────────────
+        # ── 4. Dividend history from prefetched 5y v8 chart (with events) ──
         div_history = []
         try:
-            chart_data = _get(
-                _CHART_URL.format(ticker=ticker),
-                params={"interval": "1d", "range": "5y", "events": "dividends"}
-            )
             if chart_data:
                 events = chart_data.get("chart", {}).get("result", [{}])[0].get("events", {})
                 dividends_raw = events.get("dividends", {})
@@ -851,19 +986,28 @@ def get_fundamentals_data(ticker: str) -> dict:
                 "date": raw(h, "latestTransDate"),
             })
 
-        # ── 6. Price CAGR from history ────────────────────────────────────────
+        # ── 6. Price CAGR computed from the single prefetched 5y chart ────────
         price_cagr = {}
         try:
             price_module = r.get("price", {})
             current_price = raw(price_module, "regularMarketPrice")
-            if current_price:
-                for years, period in [(1, "1y"), (3, "3y"), (5, "5y")]:
-                    hist = get_history(ticker, period=period)
-                    if hist is not None and not hist.empty and len(hist) > 10:
-                        start_price = float(hist["Close"].iloc[0])
-                        if start_price > 0:
-                            cagr = ((current_price / start_price) ** (1 / years) - 1) * 100
-                            price_cagr[f"{years}y"] = round(cagr, 2)
+            if current_price and chart_data:
+                chart_res = chart_data.get("chart", {}).get("result", [])
+                if chart_res:
+                    ts_arr = chart_res[0].get("timestamp", [])
+                    closes = chart_res[0].get("indicators", {}).get("quote", [{}])[0].get("close", [])
+                    valid_pts = [(t, float(c)) for t, c in zip(ts_arr, closes) if t is not None and c is not None and c > 0]
+                    if valid_pts:
+                        last_ts = valid_pts[-1][0]
+                        for years in (1, 3, 5):
+                            target_ts = last_ts - years * 365.25 * 86400
+                            window_pts = [pt for pt in valid_pts if pt[0] >= target_ts]
+                            min_bars = max(10, int(years * 200))
+                            if len(window_pts) >= min_bars:
+                                start_ts, start_price = window_pts[0]
+                                actual_years = max((last_ts - start_ts) / (365.25 * 86400), 0.25)
+                                cagr = ((current_price / start_price) ** (1.0 / actual_years) - 1) * 100
+                                price_cagr[f"{years}y"] = round(cagr, 2)
         except Exception:
             pass
 
@@ -915,15 +1059,16 @@ def get_fundamentals_data(ticker: str) -> dict:
         sales_cagr_3y = None
         profit_cagr_3y = None
         if len(income_annual) >= 4:
+            yrs = max(1, len(income_annual) - 1)
             r_start = income_annual[0].get("revenue")
             r_end = income_annual[-1].get("revenue")
             if r_start and r_end and r_start > 0 and r_end > 0:
-                sales_cagr_3y = round(((r_end / r_start) ** (1.0 / 3.0) - 1.0) * 100.0, 1)
+                sales_cagr_3y = round(((r_end / r_start) ** (1.0 / yrs) - 1.0) * 100.0, 1)
 
             p_start = income_annual[0].get("net_income")
             p_end = income_annual[-1].get("net_income")
             if p_start and p_end and p_start > 0 and p_end > 0:
-                profit_cagr_3y = round(((p_end / p_start) ** (1.0 / 3.0) - 1.0) * 100.0, 1)
+                profit_cagr_3y = round(((p_end / p_start) ** (1.0 / yrs) - 1.0) * 100.0, 1)
         elif len(income_annual) >= 2:
             yrs = max(1, len(income_annual) - 1)
             r_start = income_annual[0].get("revenue")

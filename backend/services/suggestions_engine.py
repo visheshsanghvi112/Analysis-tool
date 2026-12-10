@@ -1257,7 +1257,11 @@ def _filter_and_sort_results(
         if filtered else 0.0
     )
 
-    top_pick = raw_results[0] if raw_results else None
+    top_pick = (
+        filtered[0]
+        if filtered
+        else (max(raw_results, key=lambda x: x["conviction_score"]) if raw_results else None)
+    )
 
     # Available sectors for filter dropdown
     available_sectors = sorted(list(set(x["sector"] for x in raw_results)))

@@ -10,8 +10,7 @@ import {
   AlertCircle, Trophy, Target, Activity, BarChart2, Download,
 } from 'lucide-react';
 import InfoBadge from './InfoBadge';
-
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? 'http://localhost:8000' : 'https://stock-analysis-backend-seven.vercel.app');
+import { API_BASE_URL } from '../config';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 const fmt = (n, decimals = 2) =>
@@ -103,7 +102,7 @@ export default function Backtesting({ ticker }) {
     setError(null);
     setData(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/backtest?ticker=${ticker}&period=${p}`);
+      const res = await fetch(`${API_BASE_URL}/api/backtest?ticker=${encodeURIComponent(ticker)}&period=${encodeURIComponent(p)}`);
       const json = await res.json();
       if (!res.ok) throw new Error(json.detail || 'Backtest failed');
       setData(json);

@@ -23,6 +23,7 @@ Data Integrity Guarantees:
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -136,9 +137,20 @@ def build_canonical_market_state(
     # 1. Market Session State
     session_state = get_market_session_state(ticker_clean)
 
-    # 2. Live Quote
-    info = get_info(ticker_clean) or {}
-    quote = get_quote(ticker_clean) or {}
+    # 2. Fetch Live Quote, Info & Candles Concurrently
+    with ThreadPoolExecutor(max_workers=4 if horizon == "intraday" else 3) as executor:
+        fut_info = executor.submit(get_info, ticker_clean)
+        fut_quote = executor.submit(get_quote, ticker_clean)
+        fut_daily = executor.submit(get_history, ticker_clean, period="1y", interval="1d")
+        fut_intraday = (
+            executor.submit(get_history, ticker_clean, period="5d", interval="5m")
+            if horizon == "intraday"
+            else None
+        )
+        info = fut_info.result() or {}
+        quote = fut_quote.result() or {}
+        df_daily = fut_daily.result()
+        df_intraday = fut_intraday.result() if fut_intraday is not None else None
 
     current_price = _safe_float(
         quote.get("price") or info.get("currentPrice") or info.get("regularMarketPrice")
@@ -154,7 +166,6 @@ def build_canonical_market_state(
     if horizon == "intraday":
         # P0: Dual-Horizon Intraday Context
         # A) High-resolution 5m candles for intraday execution indicators
-        df_intraday = get_history(ticker_clean, period="5d", interval="5m")
         if df_intraday is not None and not df_intraday.empty:
             if isinstance(df_intraday.columns, pd.MultiIndex):
                 df_intraday.columns = [c[0] for c in df_intraday.columns]
@@ -172,7 +183,6 @@ def build_canonical_market_state(
                     current_price = snapshot.get("price")
 
         # B) Daily candles for higher-timeframe CRO risk context (vol regime, max drawdown, momentum)
-        df_daily = get_history(ticker_clean, period="1y", interval="1d")
         if df_daily is None or df_daily.empty or len(df_daily) < 2:
             df_daily = get_history(ticker_clean, period="max", interval="1d")
 
@@ -220,8 +230,7 @@ def build_canonical_market_state(
                 "daily_atr": daily_atr,
             }
     else:
-        # P0: Daily candles for swing and long_term
-        df_daily = get_history(ticker_clean, period="1y", interval="1d")
+        # P0: Daily candles for swing and long_term (df_daily already fetched concurrently)
         if df_daily is None or df_daily.empty or len(df_daily) < 2:
             df_daily = get_history(ticker_clean, period="max", interval="1d")
 
@@ -313,9 +322,8 @@ def build_canonical_market_state(
     if op_margin is not None:
         op_margin = op_margin * 100.0 if abs(op_margin) <= 2.0 else op_margin
 
+    # Yahoo Finance debtToEquity is already expressed in percentage points (e.g. 45.2 = 0.452x D/E)
     debt_to_eq = _safe_float(info.get("debtToEquity"))
-    if debt_to_eq is not None and debt_to_eq <= 10.0:
-        debt_to_eq = debt_to_eq * 100.0
 
     # 5. Provenance audit tracking
     provenance = {
@@ -432,6 +440,16 @@ def build_canonical_market_state(
     }
 
 
+def _fetch_desk_news(ticker_clean: str):
+    """Helper to fetch live news sentiment & decision for build_desk_context."""
+    try:
+        from services.intelligent_news_reader import intelligent_news_reader
+        return intelligent_news_reader.fetch_live_stock_news(ticker_clean)
+    except Exception as e:
+        print(f"[DeskAdapter] News context fetch skipped: {e}")
+        return None
+
+
 def build_desk_context(
     ticker: str,
     horizon: str = "intraday",
@@ -444,7 +462,12 @@ def build_desk_context(
     live technical, fundamental, and market state metrics without
     synthetic proxies or fabricated fallbacks.
     """
-    state = build_canonical_market_state(ticker=ticker, horizon=horizon)
+    ticker_norm = ticker.strip().upper()
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        fut_state = executor.submit(build_canonical_market_state, ticker=ticker, horizon=horizon)
+        fut_news = executor.submit(_fetch_desk_news, ticker_norm)
+        state = fut_state.result()
+        news_res = fut_news.result()
 
     ticker_clean = state["instrument"]["ticker"]
     current_price = state["quote"]["price"]
@@ -496,18 +519,16 @@ def build_desk_context(
         if rvol_val and rvol_val > 1.5 and rsi14_val and rsi14_val <= 30:
             delta_absorption = True
 
-    # News & Corporate Catalyst Intelligence
+    # News & Corporate Catalyst Intelligence (fetched concurrently above)
     news_decision = None
     news_score = None
-    try:
-        from services.intelligent_news_reader import intelligent_news_reader
-        news_res = intelligent_news_reader.fetch_live_stock_news(ticker_clean)
-        if news_res:
-            news_decision = news_res.get("decision")
-            if "sentiment" in news_res and "overall_sentiment" in news_res["sentiment"]:
+    if news_res:
+        news_decision = news_res.get("decision")
+        if "sentiment" in news_res and "overall_sentiment" in news_res["sentiment"]:
+            try:
                 news_score = float(news_res["sentiment"]["overall_sentiment"])
-    except Exception as e:
-        print(f"[DeskAdapter] News context fetch skipped: {e}")
+            except Exception:
+                pass
 
     return DeskContext(
         ticker=ticker_clean,

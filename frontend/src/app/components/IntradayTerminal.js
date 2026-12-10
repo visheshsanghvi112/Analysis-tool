@@ -205,6 +205,9 @@ export default function IntradayTerminal() {
     setHoveredX(null);
     setHoveredY(null);
     setAlertTriggered(false);
+    setCalcEntry('');
+    setCalcStop('');
+    prevPriceRef.current = null;
 
     if (typeof window !== 'undefined') {
       const currentUrl = new URL(window.location.href);
@@ -224,6 +227,9 @@ export default function IntradayTerminal() {
       setHoveredX(null);
       setHoveredY(null);
       setAlertTriggered(false);
+      setCalcEntry('');
+      setCalcStop('');
+      prevPriceRef.current = null;
     }
   }, [urlTicker, ticker]);
 
@@ -369,22 +375,44 @@ export default function IntradayTerminal() {
     }
   }, [soundAlerts, getAudioContext]);
 
+  const calcEntryRef = useRef(calcEntry);
+  const alertConfigRef = useRef({ alertPrice, alertTriggered, alertAbove });
+  const fetchAbortRef = useRef(null);
+
+  useEffect(() => {
+    calcEntryRef.current = calcEntry;
+  }, [calcEntry]);
+
+  useEffect(() => {
+    alertConfigRef.current = { alertPrice, alertTriggered, alertAbove };
+  }, [alertPrice, alertTriggered, alertAbove]);
+
   // Main Data Fetcher
   const fetchData = useCallback(async (isSilent = false) => {
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     if (!isSilent) setLoading(true);
     setError(null);
     try {
       setIsRefreshing(true);
-      const res = await fetch(`${API_BASE_URL}/api/intraday/analysis?ticker=${encodeURIComponent(ticker)}&interval=${candleInterval}&period=${period}`);
+      const res = await fetch(
+        `${API_BASE_URL}/api/intraday/analysis?ticker=${encodeURIComponent(ticker)}&interval=${candleInterval}&period=${period}`,
+        { signal: controller.signal }
+      );
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.detail || `Failed to fetch intraday data (${res.status})`);
       }
       const json = await res.json();
+      if (controller.signal.aborted) return;
       setData(json);
 
       // Populate default entry/stop for calculator if empty
-      if (!calcEntry && json.current_price) {
+      if (!calcEntryRef.current && json.current_price) {
         setCalcEntry(json.current_price.toString());
         const defaultStop = json.supertrend && json.supertrend !== json.current_price
           ? json.supertrend.toString()
@@ -393,23 +421,27 @@ export default function IntradayTerminal() {
       }
 
       // Check alert trigger
-      if (alertPrice && !alertTriggered && json.current_price) {
-        const ap = parseFloat(alertPrice);
-        if (alertAbove && json.current_price >= ap) {
+      const { alertPrice: apStr, alertTriggered: isTrig, alertAbove: isAbove } = alertConfigRef.current;
+      if (apStr && !isTrig && json.current_price) {
+        const ap = parseFloat(apStr);
+        if (isAbove && json.current_price >= ap) {
           setAlertTriggered(true);
           playChime('alert');
-        } else if (!alertAbove && json.current_price <= ap) {
+        } else if (!isAbove && json.current_price <= ap) {
           setAlertTriggered(true);
           playChime('alert');
         }
       }
     } catch (err) {
+      if (err.name === 'AbortError') return;
       setError(err.message || 'Error loading intraday stream');
     } finally {
-      setLoading(false);
-      setIsRefreshing(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setIsRefreshing(false);
+      }
     }
-  }, [ticker, candleInterval, period, calcEntry, alertPrice, alertTriggered, alertAbove, playChime]);
+  }, [ticker, candleInterval, period, playChime]);
 
   // Export CSV
   const handleExportIntradayCSV = useCallback(() => {
@@ -544,7 +576,7 @@ export default function IntradayTerminal() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [candleInterval]);
+  }, [candleInterval, handleCopyPlan]);
 
   // Audio Alert trigger on trap or breakout
   useEffect(() => {
@@ -559,33 +591,37 @@ export default function IntradayTerminal() {
   useEffect(() => {
     if (!data?.current_price) return;
     const prev = prevPriceRef.current;
+    prevPriceRef.current = data.current_price;
     if (prev !== null && prev !== data.current_price) {
       setPriceFlash(data.current_price > prev ? 'up' : 'down');
       const t = setTimeout(() => setPriceFlash(null), 800);
       return () => clearTimeout(t);
     }
-    prevPriceRef.current = data.current_price;
   }, [data?.current_price]);
 
   // Initial Fetch & Parameter Effect
   useEffect(() => {
     fetchData();
+    return () => {
+      if (fetchAbortRef.current) fetchAbortRef.current.abort();
+    };
   }, [fetchData]);
 
   // Auto-refresh countdown
   useEffect(() => {
     if (autoRefreshSecs === 0) return;
-    setRefreshCountdown(autoRefreshSecs);
+    const initTimer = setTimeout(() => setRefreshCountdown(autoRefreshSecs), 0);
     const timer = setInterval(() => {
-      setRefreshCountdown((prev) => {
-        if (prev <= 1) {
-          fetchData(true);
-          return autoRefreshSecs;
-        }
-        return prev - 1;
-      });
+      setRefreshCountdown((prev) => (prev <= 1 ? autoRefreshSecs : prev - 1));
     }, 1000);
-    return () => clearInterval(timer);
+    const refreshTimer = setInterval(() => {
+      fetchData(true);
+    }, autoRefreshSecs * 1000);
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(timer);
+      clearInterval(refreshTimer);
+    };
   }, [autoRefreshSecs, fetchData]);
 
   // Market pulse background fetch
@@ -614,7 +650,7 @@ export default function IntradayTerminal() {
       const res = await fetch(`${API_BASE_URL}/api/intraday/scanner?market=${scannerMarket}`);
       if (res.ok) {
         const json = await res.json();
-        setScannerData(json.opportunities || []);
+        setScannerData(json.results || json.opportunities || []);
       }
     } catch {
       // Non-fatal
@@ -760,9 +796,9 @@ export default function IntradayTerminal() {
       d.symbol || d.ticker || '',
       d.deal_type || '',
       d.trade_type || '',
-      `"${(d.client_name || '').replace(/"/g, '""')}"`,
+      `"${(d.client || d.client_name || '').replace(/"/g, '""')}"`,
       d.quantity || '',
-      d.price || ''
+      d.price ?? d.avg_price ?? ''
     ]);
 
     const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
@@ -1135,23 +1171,29 @@ export default function IntradayTerminal() {
                 </div>
               </div>
 
-              {/* Advance-Decline Breadth */}
-              {marketPulse.advance_decline && (
+              {/* Session Auto Square-Off & Market Breadth */}
+              {(marketPulse.advance_decline || marketPulse.mins_to_mis_squareoff != null || marketPulse.mins_to_close != null) && (
                 <div className="pt-2 border-t border-white/[0.06] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs font-mono">
-                  <div className="flex items-center gap-4">
-                    <span className="text-slate-400">
-                      Market Breadth:{' '}
-                      <strong className="text-emerald-400">{marketPulse.advance_decline.advances} Adv</strong> /{' '}
-                      <strong className="text-rose-400">{marketPulse.advance_decline.declines} Dec</strong>{' '}
-                      ({marketPulse.advance_decline.ratio}×)
-                    </span>
-                    <span className="text-slate-500 text-[11px] font-sans">
-                      {marketPulse.advance_decline.ratio > 1.2 ? '🟢 Strong Bullish Breadth' : marketPulse.advance_decline.ratio < 0.8 ? '🔴 Heavy Selloff Breadth' : '🟡 Balanced Breadth'}
-                    </span>
-                  </div>
-                  {marketPulse.mins_to_close !== null && (
+                  {marketPulse.advance_decline ? (
+                    <div className="flex items-center gap-4">
+                      <span className="text-slate-400">
+                        Market Breadth:{' '}
+                        <strong className="text-emerald-400">{marketPulse.advance_decline.advances} Adv</strong> /{' '}
+                        <strong className="text-rose-400">{marketPulse.advance_decline.declines} Dec</strong>{' '}
+                        ({marketPulse.advance_decline.ratio}×)
+                      </span>
+                      <span className="text-slate-500 text-[11px] font-sans">
+                        {marketPulse.advance_decline.ratio > 1.2 ? '🟢 Strong Bullish Breadth' : marketPulse.advance_decline.ratio < 0.8 ? '🔴 Heavy Selloff Breadth' : '🟡 Balanced Breadth'}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-400">
+                      VIX Regime: <strong className="text-white">{marketPulse.vix?.regime || 'NORMAL'}</strong> ({marketPulse.vix?.value ?? '—'})
+                    </div>
+                  )}
+                  {(marketPulse.mins_to_mis_squareoff ?? marketPulse.mins_to_close) != null && (
                     <span className="text-[11px] text-slate-400">
-                      Auto Square-Off in: <strong className="text-cyan-300 font-bold">{marketPulse.mins_to_close} mins</strong>
+                      Auto Square-Off in: <strong className="text-cyan-300 font-bold">{marketPulse.mins_to_mis_squareoff ?? marketPulse.mins_to_close} mins</strong>
                     </span>
                   )}
                 </div>
@@ -3224,18 +3266,27 @@ export default function IntradayTerminal() {
                         <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
                         <span>Fetching live options open interest...</span>
                       </div>
-                    ) : pcrData ? (
+                    ) : pcrData && pcrData.available !== false ? (
+                      (() => {
+                        const pcrVal = pcrData.pcr_oi ?? pcrData.pcr ?? 1.0;
+                        const topCall = pcrData.top_call_strikes?.[0];
+                        const topPut = pcrData.top_put_strikes?.[0];
+                        const callWallStrike = pcrData.call_wall_strike ?? topCall?.strike;
+                        const callWallOi = pcrData.call_wall_oi ?? topCall?.oi ?? 0;
+                        const putWallStrike = pcrData.put_wall_strike ?? topPut?.strike;
+                        const putWallOi = pcrData.put_wall_oi ?? topPut?.oi ?? 0;
+                        return (
                       <div className="space-y-3">
                         {/* PCR Banner */}
                         <div className="p-3 bg-[#070a10] rounded-xl border border-white/[0.08] space-y-2">
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-bold text-slate-300">Put-Call Ratio (PCR)</span>
                             <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border uppercase ${
-                              pcrData.pcr >= 1.1 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
-                              pcrData.pcr <= 0.7 ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
+                              pcrVal >= 1.1 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
+                              pcrVal <= 0.7 ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
                               'bg-amber-500/20 text-amber-300 border-amber-500/40'
                             }`}>
-                              {pcrData.sentiment || 'NEUTRAL'} ({Number(pcrData.pcr || 1.0).toFixed(2)})
+                              {pcrData.sentiment || 'NEUTRAL'} ({Number(pcrVal).toFixed(2)})
                             </span>
                           </div>
 
@@ -3254,16 +3305,18 @@ export default function IntradayTerminal() {
                         <div className="grid grid-cols-2 gap-2 text-xs font-mono">
                           <div className="p-2.5 rounded-xl bg-[#070a10] border border-rose-500/30">
                             <span className="text-[9px] text-rose-400 font-bold uppercase block">Call Wall (Resistance)</span>
-                            <span className="text-sm font-bold text-white block mt-0.5">{currSym}{pcrData.call_wall_strike || '—'}</span>
-                            <span className="text-[10px] text-slate-400 block mt-0.5">{Number(pcrData.call_wall_oi || 0).toLocaleString()} OI</span>
+                            <span className="text-sm font-bold text-white block mt-0.5">{currSym}{callWallStrike ?? '—'}</span>
+                            <span className="text-[10px] text-slate-400 block mt-0.5">{Number(callWallOi).toLocaleString()} OI</span>
                           </div>
                           <div className="p-2.5 rounded-xl bg-[#070a10] border border-emerald-500/30">
                             <span className="text-[9px] text-emerald-400 font-bold uppercase block">Put Wall (Support)</span>
-                            <span className="text-sm font-bold text-white block mt-0.5">{currSym}{pcrData.put_wall_strike || '—'}</span>
-                            <span className="text-[10px] text-slate-400 block mt-0.5">{Number(pcrData.put_wall_oi || 0).toLocaleString()} OI</span>
+                            <span className="text-sm font-bold text-white block mt-0.5">{currSym}{putWallStrike ?? '—'}</span>
+                            <span className="text-[10px] text-slate-400 block mt-0.5">{Number(putWallOi).toLocaleString()} OI</span>
                           </div>
                         </div>
                       </div>
+                        );
+                      })()
                     ) : (
                       <div className="p-4 text-center text-xs text-slate-500">
                         Options chain data not available for this instrument.
@@ -3673,12 +3726,12 @@ export default function IntradayTerminal() {
                             }`}>
                               {deal.trade_type || 'DEAL'}
                             </span>
-                            <span className="text-[10px] text-slate-500 truncate max-w-[140px]">{deal.client_name}</span>
+                            <span className="text-[10px] text-slate-500 truncate max-w-[140px]">{deal.client || deal.client_name}</span>
                           </div>
                         </div>
 
                         <div className="text-right font-mono tabular-nums">
-                          <span className="text-white font-bold block">₹{deal.price}</span>
+                          <span className="text-white font-bold block">₹{deal.price ?? deal.avg_price ?? '—'}</span>
                           <span className="text-[10px] text-slate-400">
                             {deal.quantity ? `${(deal.quantity / 100000).toFixed(2)}L sh` : 'Block'}
                           </span>

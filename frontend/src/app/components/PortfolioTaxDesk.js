@@ -22,11 +22,21 @@ export default function PortfolioTaxDesk({
   const [tenureMap, setTenureMap] = useState(() => {
     const init = {};
     holdings.forEach((h, idx) => {
-      // Default: mix based on index/gain or assume Long Term for established holdings
       init[h.ticker] = idx % 2 === 0;
     });
     return init;
   });
+
+  // Preserve user overrides while initializing any newly added tickers
+  const syncedTenureMap = useMemo(() => {
+    const next = { ...tenureMap };
+    holdings.forEach((h, idx) => {
+      if (next[h.ticker] === undefined) {
+        next[h.ticker] = idx % 2 === 0;
+      }
+    });
+    return next;
+  }, [holdings, tenureMap]);
 
   const [copiedPlan, setCopiedPlan] = useState(false);
 
@@ -52,10 +62,12 @@ export default function PortfolioTaxDesk({
 
   const taxAnalysis = useMemo(() => {
     const classifiedHoldings = holdings.map(h => {
-      const pnl = h.unrealized_pnl !== undefined ? h.unrealized_pnl : (h.curr_value - h.cost_basis);
-      const isLTCG = tenureMap[h.ticker] ?? true;
+      const cost = h.cost_basis ?? h.cost ?? 0;
+      const pnl = h.unrealized_pnl ?? h.pnl ?? ((h.curr_value ?? 0) - cost);
+      const isLTCG = syncedTenureMap[h.ticker] ?? true;
       return {
         ...h,
+        cost_basis: cost,
         pnl,
         isLTCG,
       };
@@ -112,7 +124,7 @@ export default function PortfolioTaxDesk({
       harvestingCandidates,
       potentialTaxSavings,
     };
-  }, [holdings, tenureMap, totalValue]);
+  }, [holdings, syncedTenureMap, totalValue]);
 
   const copyTaxReport = () => {
     const lines = [
@@ -353,7 +365,7 @@ export default function PortfolioTaxDesk({
                     </td>
                     <td className="px-3.5 py-2.5">
                       <span className={`font-mono font-bold ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {isProfit ? '+' : ''}{fmtINR(h.pnl)} ({fmtPct(h.pnl_pct || (h.pnl / h.cost_basis * 100))})
+                        {isProfit ? '+' : ''}{fmtINR(h.pnl)} ({fmtPct(h.pnl_pct ?? (h.cost_basis > 0 ? (h.pnl / h.cost_basis) * 100 : 0))})
                       </span>
                     </td>
                     <td className="px-3.5 py-2.5">

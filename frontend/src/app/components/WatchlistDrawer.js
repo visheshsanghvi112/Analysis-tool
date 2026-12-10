@@ -28,6 +28,21 @@ const DEFAULT_WATCHLIST = [
   { symbol: 'HDFCBANK.NS', name: 'HDFC Bank Limited', sector: 'Banking' }
 ];
 
+const normalizeWatchlist = (raw) => {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => {
+      if (typeof entry === 'string') {
+        return { symbol: entry, name: entry.replace('.NS', '').replace('.BO', ''), sector: 'Equity' };
+      }
+      if (entry && typeof entry.symbol === 'string' && entry.symbol.trim()) {
+        return entry;
+      }
+      return null;
+    })
+    .filter(Boolean);
+};
+
 export default function WatchlistDrawer({ isOpen, onClose, onSelectTicker, currentTicker }) {
   const [watchlist, setWatchlist] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -43,8 +58,8 @@ export default function WatchlistDrawer({ isOpen, onClose, onSelectTicker, curre
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        const parsed = normalizeWatchlist(JSON.parse(saved));
+        if (parsed.length > 0) {
           setWatchlist(parsed);
           return;
         }
@@ -63,7 +78,7 @@ export default function WatchlistDrawer({ isOpen, onClose, onSelectTicker, curre
     const handleStorage = () => {
       try {
         const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) setWatchlist(JSON.parse(saved));
+        if (saved) setWatchlist(normalizeWatchlist(JSON.parse(saved)));
       } catch (_) {}
     };
     window.addEventListener('stockiq-watchlist-changed', handleStorage);
@@ -145,7 +160,7 @@ export default function WatchlistDrawer({ isOpen, onClose, onSelectTicker, curre
         `"${item.sector || 'Equity'}"`,
         q.price ?? '',
         q.change ?? '',
-        q.changePercent != null ? q.changePercent.toFixed(2) : ''
+        q.changePct != null ? Number(q.changePct).toFixed(2) : (q.changePercent != null ? Number(q.changePercent).toFixed(2) : '')
       ];
     });
     const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');

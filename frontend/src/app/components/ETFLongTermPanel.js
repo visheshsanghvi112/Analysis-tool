@@ -625,7 +625,7 @@ export default function ETFLongTermPanel({ ticker }) {
     setError(null);
     setLoading(true);
 
-    fetch(`${API_BASE_URL}/api/etf-analysis?ticker=${ticker}`)
+    fetch(`${API_BASE_URL}/api/etf-analysis?ticker=${encodeURIComponent(ticker)}`)
       .then(r => r.json().then(j => ({ ok: r.ok, body: j })))
       .then(({ ok, body }) => {
         if (!ok) throw new Error(body.detail || 'ETF analysis failed');

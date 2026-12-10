@@ -19,8 +19,9 @@ logger = logging.getLogger("stockiq")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    threading.Thread(target=ensure_ticker_list, daemon=True).start()
-    start_periodic_ticker_sync(interval_hours=48)
+    ensure_ticker_list()
+    if not os.getenv("VERCEL"):
+        start_periodic_ticker_sync(interval_hours=48)
     yield
 
 app = FastAPI(
@@ -33,8 +34,9 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-allowed_origins = os.getenv("ALLOWED_ORIGINS", "*").split(",")
-if os.getenv("ENVIRONMENT") == "development" or not os.getenv("ALLOWED_ORIGINS"):
+raw_origins = os.getenv("ALLOWED_ORIGINS") or os.getenv("ALLOWED_HOSTS") or "*"
+allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+if os.getenv("ENVIRONMENT", "development") == "development" or not allowed_origins:
     allowed_origins = ["*"]
 
 app.add_middleware(
@@ -48,15 +50,15 @@ app.add_middleware(
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.error(f"Unhandled server error on {request.method} {request.url.path}: {exc}", exc_info=True)
-    return JSONResponse(
-        status_code=500,
-        content={
-            "error": True,
-            "message": "An internal error occurred while processing the request.",
-            "detail": str(exc),
-            "path": request.url.path
-        }
-    )
+    is_dev = os.getenv("ENVIRONMENT", "development") == "development"
+    payload = {
+        "error": True,
+        "message": "An internal error occurred while processing the request.",
+        "path": request.url.path,
+    }
+    if is_dev:
+        payload["detail"] = str(exc)
+    return JSONResponse(status_code=500, content=payload)
 
 @app.get("/")
 def read_root():

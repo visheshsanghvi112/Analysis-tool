@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import InfoBadge from './InfoBadge';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && window.location.hostname === 'localhost' ? 'http://localhost:8000' : 'https://stock-analysis-backend-seven.vercel.app');
+import { API_BASE_URL } from '../config';
 
 export default function PortfolioMetrics({ ticker }) {
   const [metrics, setMetrics] = useState(null);
@@ -27,7 +27,7 @@ export default function PortfolioMetrics({ ticker }) {
     setError(null);
     
     try {
-      const res = await fetch(`${API_BASE_URL}/api/portfolio-metrics?ticker=${ticker}`);
+      const res = await fetch(`${API_BASE_URL}/api/portfolio-metrics?ticker=${encodeURIComponent(ticker)}`);
       const json = await res.json();
       
       if (!res.ok) throw new Error(json.detail || 'Failed to fetch portfolio metrics');

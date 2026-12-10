@@ -286,6 +286,9 @@ export default function SIPCalculator({ ticker }) {
   useEffect(() => {
     if (!ticker) return;
     let isCancelled = false;
+    const resetTimer = setTimeout(() => {
+      if (!isCancelled) setTickerCAGR(null);
+    }, 0);
     const fetchCAGR = async () => {
       try {
         const res = await fetch(`${API_BASE_URL}/api/fundamentals?ticker=${encodeURIComponent(ticker)}`);
@@ -298,7 +301,10 @@ export default function SIPCalculator({ ticker }) {
       } catch (_) {}
     };
     fetchCAGR();
-    return () => { isCancelled = true; };
+    return () => {
+      isCancelled = true;
+      clearTimeout(resetTimer);
+    };
   }, [ticker]);
 
   // Main Computation based on mode

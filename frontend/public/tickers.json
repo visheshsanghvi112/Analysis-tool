@@ -1374,6 +1374,13 @@
     "isin": "INF205KA1CB9"
   },
   {
+    "symbol": "IVZBSEBK10.NS",
+    "name": "INVESCOAMC - IVZBSEBK10",
+    "sector": "ETF",
+    "type": "ETF",
+    "isin": "INF205KA1CW5"
+  },
+  {
     "symbol": "IVZINGOLD.NS",
     "name": "InvescoIndiaGoldETF",
     "sector": "ETF",
@@ -1731,6 +1738,13 @@
     "isin": "INF174KA1JF2"
   },
   {
+    "symbol": "MO10YGSEC.NS",
+    "name": "MOTILALAMC - MO10YGSEC",
+    "sector": "ETF",
+    "type": "ETF",
+    "isin": "INF247L01HY0"
+  },
+  {
     "symbol": "MOALPHA50.NS",
     "name": "MOTILALAMC - MOALPHA50",
     "sector": "ETF",
@@ -1771,6 +1785,13 @@
     "sector": "ETF",
     "type": "ETF",
     "isin": "INF247L01FY4"
+  },
+  {
+    "symbol": "MOGROWTH.NS",
+    "name": "MOTILALAMC - MOGROWTH",
+    "sector": "ETF",
+    "type": "ETF",
+    "isin": "INF247L01HZ7"
   },
   {
     "symbol": "MOGSEC.NS",
@@ -1948,6 +1969,20 @@
     "isin": "INF247L01FO5"
   },
   {
+    "symbol": "MOPSUBANK.NS",
+    "name": "MOTILALAMC - MOPSUBANK",
+    "sector": "ETF",
+    "type": "ETF",
+    "isin": "INF247L01IA8"
+  },
+  {
+    "symbol": "MOPVTBANK.NS",
+    "name": "MOTILALAMC - MOPVTBANK",
+    "sector": "ETF",
+    "type": "ETF",
+    "isin": "INF247L01IB6"
+  },
+  {
     "symbol": "MOQUALITY.NS",
     "name": "MOTILALAMC-MOQUALITY",
     "sector": "ETF",
@@ -1960,6 +1995,13 @@
     "sector": "ETF",
     "type": "ETF",
     "isin": "INF247L01CI4"
+  },
+  {
+    "symbol": "MOREIT.NS",
+    "name": "MOTILALAMC - MOREIT",
+    "sector": "ETF",
+    "type": "ETF",
+    "isin": "INF247L01IC4"
   },
   {
     "symbol": "MOSERVICE.NS",
@@ -5765,6 +5807,12 @@
     "isin": "INE801L01010"
   },
   {
+    "symbol": "AIRPRO.NS",
+    "name": "AIRPRO TECHNOLOGY INDIA LIMITED",
+    "sector": "IT",
+    "type": "SME Equity"
+  },
+  {
     "symbol": "AISL.NS",
     "name": "ANI INTEGRATED SERVICES LIMITED",
     "sector": "Others",
@@ -5797,6 +5845,12 @@
     "sector": "Pharma",
     "type": "Equity",
     "isin": "INE820Y01021"
+  },
+  {
+    "symbol": "AJPACK.NS",
+    "name": "A J PACKAGING LIMITED",
+    "sector": "Others",
+    "type": "SME Equity"
   },
   {
     "symbol": "AKANKSHA.NS",
@@ -7375,6 +7429,13 @@
     "isin": "INE0O9T01021"
   },
   {
+    "symbol": "BAJAJNIV.NS",
+    "name": "Bajaj Nivesh Limited",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE288A01013"
+  },
+  {
     "symbol": "BAJAJST.NS",
     "name": "Bajaj Steel Industries Limited",
     "sector": "Metals",
@@ -8251,6 +8312,13 @@
     "sector": "Others",
     "type": "Equity",
     "isin": "INE28SO01013"
+  },
+  {
+    "symbol": "BONLON-RE.NS",
+    "name": "Bonlon Industries Limited-RE",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE0B9A20018"
   },
   {
     "symbol": "BONLON.NS",
@@ -9463,6 +9531,13 @@
     "sector": "Others",
     "type": "Equity",
     "isin": "INE716D01033"
+  },
+  {
+    "symbol": "CRYSTALCP.NS",
+    "name": "Crystal Crop Protection Limited",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE101P01016"
   },
   {
     "symbol": "CSBBANK.NS",
@@ -10882,6 +10957,13 @@
     "type": "SME Equity"
   },
   {
+    "symbol": "ENCUBE.NS",
+    "name": "Encube Ethicals Limited",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE302V01026"
+  },
+  {
     "symbol": "ENDURANCE.NS",
     "name": "Endurance Technologies Limited",
     "sector": "Auto",
@@ -11490,6 +11572,13 @@
     "name": "FONEBOX RETAIL LIMITED",
     "sector": "Consumer Tech",
     "type": "SME Equity"
+  },
+  {
+    "symbol": "FOODLINK.NS",
+    "name": "Foodlink F&B Holdings (India) Limited",
+    "sector": "FMCG",
+    "type": "Equity",
+    "isin": "INE0PJD01021"
   },
   {
     "symbol": "FOODSIN.NS",
@@ -12960,6 +13049,13 @@
     "isin": "INE545A01024"
   },
   {
+    "symbol": "HEGRAPHITE.NS",
+    "name": "HEG Limited",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE0Y9J01020"
+  },
+  {
     "symbol": "HEIDELBERG.NS",
     "name": "HeidelbergCement India Limited",
     "sector": "Infra",
@@ -13978,9 +14074,10 @@
   },
   {
     "symbol": "INFINIUM.NS",
-    "name": "INFINIUM PHARMACHEM LIMITED",
+    "name": "Infinium Pharmachem Limited",
     "sector": "Pharma",
-    "type": "SME Equity"
+    "type": "Equity",
+    "isin": "INE0MRE01011"
   },
   {
     "symbol": "INFLUX.NS",
@@ -14121,7 +14218,7 @@
     "name": "Interarch Building Solutions Limited",
     "sector": "Others",
     "type": "Equity",
-    "isin": "INE00M901018"
+    "isin": "INE00M901026"
   },
   {
     "symbol": "INTERISE.NS",
@@ -15125,7 +15222,7 @@
     "name": "Kapston Services Limited",
     "sector": "Others",
     "type": "Equity",
-    "isin": "INE542Z01028"
+    "isin": "INE542Z01036"
   },
   {
     "symbol": "KARAMTARA.NS",
@@ -16531,6 +16628,13 @@
     "isin": "INE457A01014"
   },
   {
+    "symbol": "MAHACOAL.NS",
+    "name": "Mahanadi Coalfields Limited",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE03K401026"
+  },
+  {
     "symbol": "MAHAPEXLTD.NS",
     "name": "Maha Rashtra Apex Corporation Limited",
     "sector": "Others",
@@ -16936,6 +17040,13 @@
     "sector": "Infra",
     "type": "Equity",
     "isin": "INE677D01037"
+  },
+  {
+    "symbol": "MATANGI.NS",
+    "name": "Matangi Rubber Limited",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE1DHT01017"
   },
   {
     "symbol": "MATRIMONY.NS",
@@ -17617,6 +17728,13 @@
     "type": "SME Equity"
   },
   {
+    "symbol": "MONOMARK.NS",
+    "name": "Monomark Engineering (India) Limited",
+    "sector": "Infra",
+    "type": "Equity",
+    "isin": "INE1WHW01011"
+  },
+  {
     "symbol": "MONOPHARMA.NS",
     "name": "MONO PHARMACARE LIMITED",
     "sector": "Pharma",
@@ -17628,6 +17746,13 @@
     "sector": "Others",
     "type": "Equity",
     "isin": "INE950M01013"
+  },
+  {
+    "symbol": "MONTEIL.NS",
+    "name": "MONTEIL LIMITED",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE740X01023"
   },
   {
     "symbol": "MORARJEE.NS",
@@ -17748,6 +17873,13 @@
     "name": "MAHENDRA REALTORS & INFRASTRUCTURE LIMITED",
     "sector": "Infra",
     "type": "SME Equity"
+  },
+  {
+    "symbol": "MROTEK.NS",
+    "name": "MRO-TEK Networks Limited",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE398B01018"
   },
   {
     "symbol": "MRPL.NS",
@@ -20593,6 +20725,13 @@
     "isin": "INE961O01016"
   },
   {
+    "symbol": "RAJCC.NS",
+    "name": "Raj Consumer Care Limited",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE294G01026"
+  },
+  {
     "symbol": "RAJESHEXPO.NS",
     "name": "Rajesh Exports Limited",
     "sector": "Others",
@@ -22764,6 +22903,12 @@
     "isin": "INE879A01019"
   },
   {
+    "symbol": "SHREESIDHI.NS",
+    "name": "SHREE SIDDHIVINAYAK GREENTECH INDUSTRIES LIMITED",
+    "sector": "Consumer Tech",
+    "type": "SME Equity"
+  },
+  {
     "symbol": "SHREMINVIT.NS",
     "name": "SHREM INVIT",
     "sector": "Infra",
@@ -23142,6 +23287,13 @@
     "isin": "INE002L01015"
   },
   {
+    "symbol": "SKCIL.NS",
+    "name": "Shri Keshav Cements and Infra Limited",
+    "sector": "Infra",
+    "type": "Equity",
+    "isin": "INE260E01014"
+  },
+  {
     "symbol": "SKFINDIA.NS",
     "name": "SKF India Limited",
     "sector": "Others",
@@ -23430,7 +23582,7 @@
     "name": "S. P. Apparels Limited",
     "sector": "Others",
     "type": "Equity",
-    "isin": "INE212I01016"
+    "isin": "INE212I01024"
   },
   {
     "symbol": "SPANDANA.NS",
@@ -23493,9 +23645,10 @@
   },
   {
     "symbol": "SPECTSTM.NS",
-    "name": "SPECTRUM TALENT MANAGEMENT LIMITED",
+    "name": "Spectrum Talent Management Limited",
     "sector": "Others",
-    "type": "SME Equity"
+    "type": "Equity",
+    "isin": "INE0OL001018"
   },
   {
     "symbol": "SPELS.NS",
@@ -24265,6 +24418,13 @@
     "sector": "Others",
     "type": "Equity",
     "isin": "INE542F01020"
+  },
+  {
+    "symbol": "SWARA.NS",
+    "name": "Swara Baby Products Limited",
+    "sector": "Others",
+    "type": "Equity",
+    "isin": "INE1CDT01026"
   },
   {
     "symbol": "SWARAJ.NS",
@@ -26154,7 +26314,7 @@
     "name": "VARVEE GLOBAL LIMITED",
     "sector": "Others",
     "type": "Equity",
-    "isin": "INE273D01027"
+    "isin": "INE273D01035"
   },
   {
     "symbol": "VGUARD.NS",
@@ -26761,6 +26921,12 @@
     "sector": "Others",
     "type": "Equity",
     "isin": "INE054C01015"
+  },
+  {
+    "symbol": "WATRANA.NS",
+    "name": "WATRANA RENTALS LIMITED",
+    "sector": "Others",
+    "type": "SME Equity"
   },
   {
     "symbol": "WCIL.NS",

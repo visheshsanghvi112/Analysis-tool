@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { Brain, TrendingUp, TrendingDown, Target, Zap, AlertCircle, RefreshCw, BarChart2, Info, Download, Sparkles, Clock, Calendar } from 'lucide-react';
 import InfoBadge from './InfoBadge';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? 'http://localhost:8000' : 'https://stock-analysis-backend-seven.vercel.app');
+import { API_BASE_URL } from '../config';
 
 // ─────────────────────────────────────────────────────────────
 // SHAP Waterfall Chart
@@ -310,7 +310,7 @@ export default function MLPrediction({ ticker }) {
     }
     
     try {
-      let url = `${API_BASE_URL}/api/ml-predict?ticker=${ticker}`;
+      let url = `${API_BASE_URL}/api/ml-predict?ticker=${encodeURIComponent(ticker)}`;
       if (period === 'custom') {
          url += `&period=custom&start_date=${start}&end_date=${end}`;
       } else {

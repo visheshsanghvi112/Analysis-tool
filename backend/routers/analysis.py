@@ -3,13 +3,14 @@ import math
 import numpy as np
 import pandas as pd
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Annotated, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from fastapi import APIRouter, Query, HTTPException
 
 from yf_client import get_history, get_quote, get_info, get_asset_type, get_etf_meta, get_etf_holdings
 from peer_data import get_peers
 from services.ticker_manager import SECTOR_MAP
+from services.valuation_service import calculate_canonical_valuation
 
 router = APIRouter(prefix="/api", tags=["analysis"])
 
@@ -230,10 +231,10 @@ def _sector_composite_score(metrics: dict, all_metrics: list[dict]) -> float:
 @router.get("/valuation")
 def calculate_dcf(
     ticker: str = Query(..., description="NSE ticker, e.g. INFIBEAM.NS"),
-    growth_rate: Optional[float] = Query(None, description="Custom growth rate (decimal, e.g. 0.08)"),
-    discount_rate: Optional[float] = Query(None, description="Custom discount rate/WACC (decimal, e.g. 0.10)"),
-    terminal_growth: Optional[float] = Query(None, description="Custom terminal growth (decimal, e.g. 0.045)"),
-    starting_flow: Optional[float] = Query(None, description="Custom starting cash flow (rupees)")
+    growth_rate: Annotated[Optional[float], Query(description="Custom growth rate (decimal, e.g. 0.08)")] = None,
+    discount_rate: Annotated[Optional[float], Query(description="Custom discount rate/WACC (decimal, e.g. 0.10)")] = None,
+    terminal_growth: Annotated[Optional[float], Query(description="Custom terminal growth (decimal, e.g. 0.045)")] = None,
+    starting_flow: Annotated[Optional[float], Query(description="Custom starting cash flow (rupees)")] = None,
 ):
     """
     Computes a comprehensive valuation suite:
@@ -244,8 +245,6 @@ def calculate_dcf(
     """
     try:
         ticker_clean = ticker.strip().upper()
-        asset_type = get_asset_type(ticker_clean)
-        is_etf = (asset_type in ("ETF", "MUTUALFUND"))
         info = get_info(ticker_clean)
         
         if not info:
@@ -253,6 +252,9 @@ def calculate_dcf(
                 status_code=404, 
                 detail=f"Could not find company details for {ticker_clean}. Verify NSE/BSE suffix."
             )
+
+        asset_type = get_asset_type(ticker_clean, info=info)
+        is_etf = (asset_type in ("ETF", "MUTUALFUND"))
 
         current_price = info.get("currentPrice") or info.get("regularMarketPrice")
         if current_price is None:
@@ -495,11 +497,31 @@ def calculate_dcf(
                     default_dcf_flow = (current_price * shares * 0.04) if shares > 0 else 1000000000
                     flow_type = "Estimated 4% Equity Yield"
 
+        canonical_val = calculate_canonical_valuation(
+            {**info, "symbol": ticker_clean},
+            current_price=current_price,
+            custom_growth_rate=growth_rate,
+            custom_discount_rate=discount_rate,
+            custom_terminal_growth=terminal_growth,
+            custom_starting_flow=starting_flow,
+        )
+        fair_val = canonical_val.fair_value
+        upside_downside = (
+            round(((fair_val - current_price) / current_price) * 100.0, 2)
+            if (fair_val is not None and current_price and current_price > 0)
+            else None
+        )
+
         return {
             "ticker": ticker_clean,
             "company_name": long_name,
-            "current_price": current_price,
+            "current_price": _clean_val(current_price),
             "is_financial": is_financial,
+            "fair_value": fair_val,
+            "upside_downside": upside_downside,
+            "valuation_status": canonical_val.valuation_status,
+            "valuation_methodology": canonical_val.methodology,
+            "valuation_reason": canonical_val.valuation_reason,
             "currency": info.get("currency") or ("INR" if is_indian else "USD"),
             "currency_symbol": curr_sym,
             "market_cap": market_cap,
@@ -533,7 +555,6 @@ def calculate_dcf(
             "dupont": dupont,
             "health_score": score,
             "health_checklist": health_checklist,
-            "is_financial": is_financial,
             "sector": info.get("sector") or SECTOR_MAP.get(raw_symbol),
             "industry": info.get("industry"),
             "business_summary": info.get("longBusinessSummary"),
@@ -1203,6 +1224,7 @@ def run_backtest(
         # 15 bps (0.15%) roundtrip transaction friction (STT/taxes + brokerage + slippage)
         FRICTION_RATE = 0.0015
 
+        exit_fill_overrides = {}
         for i in range(1, len(close)):
             curr_close = float(close.iloc[i])
             curr_low   = float(low.iloc[i])
@@ -1235,10 +1257,7 @@ def run_backtest(
                 else:
                     positions.iloc[i] = 0
             else:
-                # Dynamic ATR Trailing Stop Ratchet (only moves upwards to lock in gains)
-                stop_loss = max(stop_loss, curr_close - 2.0 * curr_atr)
-
-                # Exit conditions:
+                # Check exits against the PRIOR bar's stop_loss before ratcheting on bar i's close
                 hit_stop        = curr_low <= stop_loss
                 macd_cross_down = (prev_macd >= prev_sig) and (curr_macd < curr_sig)
                 rsi_overbought  = curr_rsi >= 70.0
@@ -1246,7 +1265,7 @@ def run_backtest(
                 if hit_stop or macd_cross_down or rsi_overbought:
                     in_trade = False
                     positions.iloc[i] = 0
-                    
+
                     # If stop hit intraday, execute at stop_loss (or open if gapped down below stop)
                     if hit_stop:
                         exit_px = min(curr_open, stop_loss) if curr_open < stop_loss else stop_loss
@@ -1257,6 +1276,10 @@ def run_backtest(
                     else:
                         exit_px = curr_close
                         exit_reason = "MACD_CROSS_DOWN"
+
+                    prev_bar_close = float(close.iloc[i - 1])
+                    if prev_bar_close > 0:
+                        exit_fill_overrides[close.index[i]] = (exit_px / prev_bar_close) - 1.0
 
                     net_trade_ret = ((exit_px / entry_px) - 1.0 - FRICTION_RATE) * 100.0
                     trades.append({
@@ -1269,11 +1292,15 @@ def run_backtest(
                         "exit_reason":  exit_reason
                     })
                 else:
+                    # Ratchet ATR Trailing Stop upwards after surviving bar i
+                    stop_loss = max(stop_loss, curr_close - 2.0 * curr_atr)
                     positions.iloc[i] = 1
 
         # ── 3. Strategy & Benchmark Equity Curves ──────────────────────
         daily_returns    = close.pct_change().fillna(0)
         strategy_returns = (positions.shift(1).fillna(0) * daily_returns).copy()
+        for exit_idx, fill_ret in exit_fill_overrides.items():
+            strategy_returns.loc[exit_idx] = fill_ret
         
         # Apply trade friction (half-spread on entry, half-spread on exit)
         trade_entries = (positions == 1) & (positions.shift(1) == 0)
@@ -1313,13 +1340,20 @@ def run_backtest(
         strat_vol = _safe_float(float(strategy_returns.std() * np.sqrt(252.0) * 100.0), default=0.0, ndigits=2)
 
         excess_ret = strategy_returns - rf_daily
-        strat_std = float(strategy_returns.std())
-        sharpe = _safe_float(float((excess_ret.mean() / (strat_std + 1e-9)) * np.sqrt(252.0)), default=0.0, ndigits=3)
-
-        # Sortino Ratio (penalizing only downside deviations)
-        downside_returns = excess_ret[excess_ret < 0]
-        downside_std = float(downside_returns.std() * np.sqrt(252.0)) if len(downside_returns) > 1 else 1e-9
-        sortino = _safe_float(float(excess_ret.mean() * 252.0 / (downside_std + 1e-9)), default=0.0, ndigits=3)
+        strat_std = float(strategy_returns.std()) if len(strategy_returns) > 1 else 0.0
+        if len(trades) == 0 or strat_std <= 1e-12:
+            sharpe = 0.0
+            sortino = 0.0
+        else:
+            sharpe = _safe_float(float((excess_ret.mean() / strat_std) * np.sqrt(252.0)), default=0.0, ndigits=3)
+            # Sortino Ratio (penalizing only downside deviations)
+            downside_returns = excess_ret[excess_ret < 0]
+            downside_std = float(downside_returns.std() * np.sqrt(252.0)) if len(downside_returns) > 1 else 0.0
+            sortino = (
+                _safe_float(float(excess_ret.mean() * 252.0 / downside_std), default=0.0, ndigits=3)
+                if downside_std > 1e-12
+                else 0.0
+            )
 
         # Maximum Drawdown and Max Drawdown Duration
         roll_max = equity.cummax()
